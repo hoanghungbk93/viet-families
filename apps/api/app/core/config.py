@@ -11,8 +11,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     env: str = "dev"
-    database_url: str = "postgresql+asyncpg://giadinh:giadinh@127.0.0.1:5436/giadinh"
-    redis_url: str = "redis://127.0.0.1:6383/0"
+    database_url: str = "postgresql+asyncpg://giadinh:giadinh@127.0.0.1:5435/giadinh"
+    redis_url: str = "redis://127.0.0.1:6382/0"
 
     jwt_secret: str = "change-me"
     otp_secret: str = "change-me-otp"

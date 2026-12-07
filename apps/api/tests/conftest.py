@@ -23,6 +23,9 @@ _env = {**_load_env_test(), **{k: v for k, v in os.environ.items() if k.startswi
 for _k in ("TEST_DATABASE_URL", "TEST_REDIS_URL"):
     if not _env.get(_k):
         pytest.exit(f"Thiếu {_k} (đặt trong apps/api/.env.test)", returncode=2)
+_db_name = _env["TEST_DATABASE_URL"].split("?")[0].rsplit("/", 1)[-1]
+if not _db_name.endswith("_test"):
+    pytest.exit(f"TEST_DATABASE_URL phải trỏ tới DB có tên kết thúc bằng _test (đang là '{_db_name}')", returncode=2)
 os.environ["DATABASE_URL"] = _env["TEST_DATABASE_URL"]
 os.environ["REDIS_URL"] = _env["TEST_REDIS_URL"]
 os.environ["ENV"] = "test"
