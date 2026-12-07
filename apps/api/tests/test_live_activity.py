@@ -86,8 +86,9 @@ async def test_start_sent_once_60min_before(session, apns):
         "subtitle": "14:00 · P.101",
         "countdownToMs": int(CLASS_START.timestamp() * 1000),
     }
-    assert aps["attributes"] == {"name": f"class:{s.id}:{KEY_DAY}"}
+    assert aps["attributes"] == {"activityKey": f"class:{s.id}:{KEY_DAY}"}
     assert aps["timestamp"] == int(NOW.timestamp())
+    assert aps["stale-date"] == int((CLASS_START + timedelta(hours=1)).timestamp())
     assert "alert" in aps and "sound" not in aps["alert"] and "sound" not in aps
     session.expire_all()
     row = (await session.execute(select(LiveActivityToken))).scalar_one()
@@ -160,15 +161,81 @@ async def test_dead_token_deleted(session, apns, reason):
     assert (await session.execute(select(LiveActivityToken))).scalars().all() == []
 
 
-async def test_transient_failure_releases_claim_and_retries(session, apns):
+async def test_503_releases_claim_and_retries(session, apns):
     await setup(session)
     apns.respond(503, json={"reason": "ServiceUnavailable"})
     assert await run(NOW) == 0
     session.expire_all()
-    row = (await session.execute(select(LiveActivityToken))).scalar_one()
-    assert row.sent == {}
+    assert (await session.execute(select(LiveActivityToken))).scalar_one().sent == {}
     apns.respond(200)
     assert await run(NOW + timedelta(minutes=1)) == 1
+
+
+@pytest.mark.parametrize("effect", [httpx.ReadTimeout("x"), httpx.RemoteProtocolError("x"), httpx.Response(400, json={"reason": "BadTopic"})])
+async def test_ambiguous_or_permanent_failure_keeps_claim(session, apns, effect):
+    await setup(session)
+    if isinstance(effect, Exception):
+        apns.mock(side_effect=[effect])
+    else:
+        apns.respond(400, json={"reason": "BadTopic"})
+    assert await run(NOW) == 0
+    session.expire_all()
+    assert len((await session.execute(select(LiveActivityToken))).scalar_one().sent) == 1
+    apns.respond(200)
+    calls = apns.call_count
+    assert await run(NOW + timedelta(minutes=1)) == 0  # không bật đôi
+    assert apns.call_count == calls
+
+
+async def test_connect_error_releases_claim(session, apns):
+    await setup(session)
+    apns.mock(side_effect=[httpx.ConnectError("x")])
+    assert await run(NOW) == 0
+    session.expire_all()
+    assert (await session.execute(select(LiveActivityToken))).scalar_one().sent == {}
+
+
+async def test_end_transient_failure_keeps_token(session, apns):
+    await setup(session, start_tok=False, upd_tok=True)
+    now = CLASS_START + timedelta(hours=2)
+    apns.respond(503, json={"reason": "ServiceUnavailable"})
+    assert await run(now) == 0
+    session.expire_all()
+    assert len((await session.execute(select(LiveActivityToken))).scalars().all()) == 1
+    apns.respond(200)
+    assert await run(now + timedelta(minutes=1)) == 1
+    session.expire_all()
+    assert (await session.execute(select(LiveActivityToken))).scalars().all() == []
+
+
+async def test_stale_and_poison_rows_do_not_break_end_job(session, apns):
+    g, a, b, p, s = await setup(session, start_tok=False, upd_tok=True)
+    session.add_all(
+        [
+            LiveActivityToken(user_id=a.id, kind="update", token="c3" * 32, activity_key="class:1:0001-01-01"),
+            LiveActivityToken(user_id=a.id, kind="update", token="d4" * 32, activity_key="class:1:9999-12-31"),
+            LiveActivityToken(user_id=a.id, kind="update", token="e5" * 32, activity_key="rác"),
+        ]
+    )
+    await session.commit()
+    assert await run(CLASS_START + timedelta(hours=2)) == 4
+    session.expire_all()
+    assert (await session.execute(select(LiveActivityToken))).scalars().all() == []
+    for _, body in bodies(apns):
+        assert body["aps"]["event"] == "end"
+
+
+async def test_end_for_user_who_left_household_has_no_child_data(session, apns):
+    from app.models import Membership
+
+    g, a, b, p, s = await setup(session, start_tok=False, upd_tok=True)
+    await session.execute(Membership.__table__.delete().where(Membership.user_id == a.id))
+    await session.commit()
+    assert await run(CLASS_START + timedelta(hours=2)) == 1
+    [(_, body)] = bodies(apns)
+    assert body["aps"]["event"] == "end"
+    assert body["aps"]["content-state"] == {"title": "", "subtitle": "", "countdownToMs": 0}
+    assert "Bé Na" not in json.dumps(body, ensure_ascii=False)
 
 
 async def test_headers(session, apns):
@@ -233,29 +300,76 @@ def test_activity_key():
 
 
 # ---- API ----
+async def household_with_class(client, session, day_offset=0):
+    """User đăng nhập + Nhà + một buổi học hôm nay (+offset) theo giờ VN. Trả (user, headers, key)."""
+    from app.core.timeutil import vn_today
+    from app.models import Membership, Person, Schedule
+
+    user, h = await authed(client, session)
+    assert (await client.post(f"{API}/households", json={"name": "Nhà"}, headers=h)).status_code == 201
+    gid = (await session.execute(select(Membership.group_id).where(Membership.user_id == user.id))).scalar_one()
+    p = Person(group_id=gid, full_name="Bé Na")
+    session.add(p)
+    await session.flush()
+    day = vn_today() + timedelta(days=day_offset)
+    sch = Schedule(group_id=gid, person_id=p.id, title="Toán", weekday=day.isoweekday(), start_time=time(14, 0), end_time=time(15, 0), valid_from=day - timedelta(days=30), remind_minutes_before=15)
+    session.add(sch)
+    await session.commit()
+    return user, h, f"class:{sch.id}:{day.isoformat()}"
+
+
 async def test_put_tokens_upsert_validate_and_move(client, session):
-    u1, h1 = await authed(client, session)
+    u1, h1, key = await household_with_class(client, session)
     u2, h2 = await authed(client, session)
     u1_id, u2_id = u1.id, u2.id
     url = f"{API}/live-activity/tokens"
-    r = await client.put(url, json={"kind": "start", "token": START_TOK}, headers=h1)
-    assert r.status_code == 204, r.text
-    r = await client.put(url, json={"kind": "start", "token": START_TOK}, headers=h2)  # đổi chủ
-    assert r.status_code == 204
+    assert (await client.put(url, json={"kind": "start", "token": START_TOK}, headers=h1)).status_code == 204
+    assert (await client.put(url, json={"kind": "start", "token": START_TOK}, headers=h2)).status_code == 204  # đổi chủ
     session.expire_all()
     rows = (await session.execute(select(LiveActivityToken))).scalars().all()
     assert [(x.user_id, x.kind, x.activity_key) for x in rows] == [(u2_id, "start", None)]
-    key = "class:5:2026-12-14"
-    assert (await client.put(url, json={"kind": "update", "token": UPD_TOK, "activity_key": key}, headers=h2)).status_code == 204
+    assert (await client.put(url, json={"kind": "update", "token": UPD_TOK, "activity_key": key}, headers=h1)).status_code == 204
     session.expire_all()
     upd = (await session.execute(select(LiveActivityToken).where(LiveActivityToken.token == UPD_TOK))).scalar_one()
-    assert upd.activity_key == key
-    # DELETE chỉ xoá token của mình
-    assert (await client.delete(f"{url}/{UPD_TOK}", headers=h1)).status_code == 204
+    assert upd.activity_key == key and upd.user_id == u1_id
+    assert (await client.delete(f"{url}/{UPD_TOK}", headers=h2)).status_code == 204  # không xoá token của người khác
     session.expire_all()
     assert len((await session.execute(select(LiveActivityToken))).scalars().all()) == 2
-    assert (await client.delete(f"{url}/{UPD_TOK}", headers=h2)).status_code == 204
-    assert u1_id != u2_id
+    assert (await client.delete(f"{url}/{UPD_TOK}", headers=h1)).status_code == 204
+    session.expire_all()
+    assert len((await session.execute(select(LiveActivityToken))).scalars().all()) == 1
+
+
+async def test_put_update_key_out_of_range_422(client, session):
+    _, h, key = await household_with_class(client, session)
+    sid = key.split(":")[1]
+    for day in ("0001-01-01", "9999-12-31", "2020-01-01"):
+        r = await client.put(f"{API}/live-activity/tokens", json={"kind": "update", "token": UPD_TOK, "activity_key": f"class:{sid}:{day}"}, headers=h)
+        assert r.status_code == 422, (day, r.text)
+    assert (await session.execute(select(LiveActivityToken))).scalars().all() == []
+
+
+async def test_put_update_other_household_schedule_404(client, session):
+    _, _, key = await household_with_class(client, session)
+    _, h2 = await authed(client, session)
+    assert (await client.post(f"{API}/households", json={"name": "Nhà khác"}, headers=h2)).status_code == 201
+    r = await client.put(f"{API}/live-activity/tokens", json={"kind": "update", "token": UPD_TOK, "activity_key": key}, headers=h2)
+    assert r.status_code == 404
+    r = await client.put(f"{API}/live-activity/tokens", json={"kind": "update", "token": UPD_TOK, "activity_key": "class:99999:" + key.split(":")[2]}, headers=h2)
+    assert r.status_code == 404
+    assert (await session.execute(select(LiveActivityToken))).scalars().all() == []
+
+
+async def test_update_tokens_capped_per_user(client, session):
+    u, h, key = await household_with_class(client, session)
+    uid = u.id
+    for i in range(23):
+        r = await client.put(f"{API}/live-activity/tokens", json={"kind": "update", "token": f"{i:02x}" * 20, "activity_key": key}, headers=h)
+        assert r.status_code == 204
+    session.expire_all()
+    toks = {t for t in (await session.execute(select(LiveActivityToken.token).where(LiveActivityToken.user_id == uid))).scalars()}
+    assert len(toks) == 20
+    assert f"{22:02x}" * 20 in toks and f"{0:02x}" * 20 not in toks
 
 
 @pytest.mark.parametrize(

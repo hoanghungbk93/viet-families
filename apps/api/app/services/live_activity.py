@@ -5,8 +5,15 @@
 - Tắt thẻ: hết tiết thì gửi event "end" bằng token 'update' của thẻ rồi xoá token.
 
 Chống gửi đôi giữa các worker: mỗi (token, thẻ) được "giành" bằng một UPDATE có điều kiện (ghi `sent[key]`) và
-COMMIT trước khi gọi APNs; việc tắt thẻ giành bằng DELETE ... RETURNING. Hệ quả: tối đa một lần. Riêng khi APNs
-lỗi tạm thì nhả lại phần đã giành (gỡ key) để phút sau thử lại, vì lần đó chắc chắn chưa có push nào tới máy.
+COMMIT trước khi gọi APNs. Hệ quả: tối đa một lần (push-to-start không tự khử trùng nên gửi đôi = hai thẻ).
+Chỉ nhả phần đã giành khi chắc chắn máy chưa nhận: APNs trả 429/5xx, hoặc lỗi trước khi request đi (ConnectError,
+ConnectTimeout, PoolTimeout, lỗi đọc khoá/ký JWT). Lỗi mơ hồ (ReadTimeout, đứt kết nối giữa chừng) và 4xx vĩnh viễn
+(BadTopic, ...) thì giữ. Tắt thẻ thì gửi trước rồi mới xoá token; gửi đôi "end" vô hại nên lỗi tạm cứ thử lại.
+
+Hợp đồng với iOS (kế hoạch app phải khớp):
+- `attributes-type` = ATTRIBUTES_TYPE ("ClassActivityAttributes").
+- `attributes` = {"activityKey": "class:{schedule_id}:{YYYY-MM-DD}"}; app báo token update kèm đúng key này.
+- `content-state` = {title, subtitle, countdownToMs}; `stale-date` = giờ hết tiết (epoch giây).
 """
 
 import json
@@ -35,6 +42,7 @@ START_LEAD = timedelta(minutes=60)
 START_FROM_HOUR = 6  # chỉ bật thẻ mới trong [06:00, 22:00) giờ VN
 START_TO_HOUR = 22
 SENT_KEEP = timedelta(days=2)
+KEY_WINDOW_DAYS = 2  # activity_key ngoài ±2 ngày so với hôm nay VN là cũ: tắt luôn, không mở rộng lịch
 DEAD_TOKEN_REASONS = {"BadDeviceToken", "Unregistered", "ExpiredToken", "DeviceTokenNotForTopic"}
 JWT_TTL_SECONDS = 50 * 60  # Apple cho tối đa 60 phút
 
@@ -92,7 +100,8 @@ def start_payload(occ: Occurrence, child: str, now: datetime) -> dict:
             "event": "start",
             "content-state": state,
             "attributes-type": ATTRIBUTES_TYPE,
-            "attributes": {"name": activity_key(occ)},
+            "attributes": {"activityKey": activity_key(occ)},
+            "stale-date": int(occ.end.timestamp()),  # lỡ mất push end thì thẻ vẫn hết hạn
             "alert": {"title": state["title"], "body": state["subtitle"]},  # không có sound: thẻ bật im lặng
         }
     }
@@ -190,57 +199,81 @@ async def _start_cards(session: AsyncSession, http: httpx.AsyncClient, now: date
     return sent_ok
 
 
-async def _push(session: AsyncSession, http: httpx.AsyncClient, token_id: int, token: str, payload: dict, release_key: str | None) -> bool:
-    """Gửi một push. Token chết thì xoá; lỗi tạm thì nhả phần đã giành (nếu có). True khi APNs nhận."""
+async def _send(http: httpx.AsyncClient, token: str, payload: dict) -> tuple[int, str, bool]:
+    """(status, reason, chắc chắn chưa tới APNs/được APNs báo thử lại). Lỗi mạng: status 0."""
     try:
         status, reason = await apns_send(http, token, payload)
-    except Exception as exc:
-        log.warning("APNs lỗi mạng/ký: %r", exc)
-        status, reason = 0, "transport"
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, OSError, jwt.PyJWTError, ValueError) as exc:
+        log.warning("APNs chưa gửi được (request chưa đi): %r", exc)
+        return 0, type(exc).__name__, True
+    except Exception as exc:  # ReadTimeout, đứt kết nối giữa chừng...: không biết APNs đã nhận chưa
+        log.warning("APNs lỗi mơ hồ: %r", exc)
+        return 0, type(exc).__name__, False
+    return status, reason, status == 429 or status >= 500
+
+
+async def _push(session: AsyncSession, http: httpx.AsyncClient, token_id: int, token: str, payload: dict, key: str) -> bool:
+    """Gửi push-to-start. Token chết thì xoá; nhả phần đã giành chỉ khi chắc máy chưa nhận. True khi APNs nhận."""
+    status, reason, retryable = await _send(http, token, payload)
     if status == 200:
         return True
     if _is_dead(status, reason):
         await session.execute(delete(LiveActivityToken).where(LiveActivityToken.id == token_id))
         await session.commit()
+    elif retryable:
+        await _release(session, token_id, key)
     else:
-        log.warning("APNs từ chối live activity: %s %s", status, reason)
-        if release_key is not None:
-            await _release(session, token_id, release_key)
+        log.warning("APNs không nhận live activity (giữ claim): %s %s", status, reason)
     return False
 
 
 async def _end_cards(session: AsyncSession, http: httpx.AsyncClient, now: datetime) -> int:
-    rows = (await session.execute(select(LiveActivityToken.id, LiveActivityToken.token, LiveActivityToken.activity_key).where(LiveActivityToken.kind == "update"))).all()
-    parsed = {(i, t): parse_activity_key(k or "") for i, t, k in rows}
-    sched_ids = {p[0] for p in parsed.values() if p}
-    dates = [p[1] for p in parsed.values() if p]
-    by_key: dict[tuple[int, date], Occurrence] = {}
-    if sched_ids:
-        for o, _ in await _occurrences(session, sched_ids, min(dates), max(dates)):
-            by_key[(o.schedule_id, o.date)] = o
-    names = dict((await session.execute(select(Person.id, Person.full_name).where(Person.id.in_({o.person_id for o in by_key.values()})))).all()) if by_key else {}
+    rows = (
+        await session.execute(
+            select(LiveActivityToken.id, LiveActivityToken.user_id, LiveActivityToken.token, LiveActivityToken.activity_key).where(
+                LiveActivityToken.kind == "update"
+            )
+        )
+    ).all()
+    today = vn_today(now)
+    lo, hi = today - timedelta(days=KEY_WINDOW_DAYS), today + timedelta(days=KEY_WINDOW_DAYS)
+    parsed = {}
+    for i, u, t, k in rows:
+        p = parse_activity_key(k or "")
+        parsed[(i, u, t)] = p if p is not None and lo <= p[1] <= hi else None  # None: hỏng hoặc cũ, không mở rộng lịch
+    ids_by_date: dict[date, set[int]] = defaultdict(set)
+    for p in parsed.values():
+        if p:
+            ids_by_date[p[1]].add(p[0])
+    by_key: dict[tuple[int, date], tuple[Occurrence, int]] = {}
+    for d, sids in ids_by_date.items():  # mỗi key một ngày: không bao giờ mở rộng khoảng dài
+        for o, g in await _occurrences(session, sids, d, d):
+            by_key[(o.schedule_id, o.date)] = (o, g)
+    members, _ = await active_members_and_prefs(session, {g for _, g in by_key.values()}, ()) if by_key else ([], {})
+    member_set = set(members)
+    names = dict((await session.execute(select(Person.id, Person.full_name).where(Person.id.in_({o.person_id for o, _ in by_key.values()})))).all()) if by_key else {}
     await session.commit()
 
     sent_ok = 0
-    for (token_id, token), p in parsed.items():
-        occ = by_key.get(p) if p else None
-        if p is not None and occ is not None and now < occ.end:
+    for (token_id, user_id, token), p in parsed.items():
+        hit = by_key.get(p) if p else None
+        if p is not None and hit is not None and now < hit[0].end:
             continue  # buổi học còn đang chờ hoặc đang diễn ra
-        # hết tiết, buổi bị huỷ/xoá, hoặc key hỏng: tắt thẻ. Giành bằng DELETE ... RETURNING.
-        claimed = (await session.execute(delete(LiveActivityToken).where(LiveActivityToken.id == token_id).returning(LiveActivityToken.id))).first()
-        await session.commit()
-        if claimed is None:
-            continue
-        state = _content_state(occ, names[occ.person_id]) if occ else {"title": "", "subtitle": "", "countdownToMs": 0}
-        try:
-            status, reason = await apns_send(http, token, end_payload(state, now))
-        except Exception as exc:
-            log.warning("APNs lỗi khi tắt thẻ: %r", exc)
-            continue
+        # hết tiết, buổi bị huỷ/xoá, key hỏng/cũ, hoặc người giữ token không còn trong Nhà: tắt thẻ (không lộ tên con khi không còn quyền)
+        occ, group_id = hit if hit else (None, None)
+        if occ is not None and (group_id, user_id) in member_set:
+            state = _content_state(occ, names[occ.person_id])
+        else:
+            state = {"title": "", "subtitle": "", "countdownToMs": 0}
+        status, reason, retryable = await _send(http, token, end_payload(state, now))
         if status == 200:
             sent_ok += 1
+        elif retryable or status == 0:
+            continue  # lỗi tạm: giữ token, phút sau gửi lại (gửi đôi end vô hại)
         else:
-            log.warning("APNs từ chối end: %s %s", status, reason)
+            log.warning("APNs không nhận end, xoá token: %s %s", status, reason)
+        await session.execute(delete(LiveActivityToken).where(LiveActivityToken.id == token_id))
+        await session.commit()
     return sent_ok
 
 
