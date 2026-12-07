@@ -5,7 +5,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.api.deps import current_user, require_admin
-from app.core import otp, security
+from app.core import otp, ratelimit, security
 from app.core.errors import install_error_handlers
 from app.core.redis import redis_client
 from app.models import EmailOutbox, User
@@ -59,6 +59,11 @@ async def test_register_succeeds_when_redis_down(client, session, monkeypatch):
     async def broken(*args, **kwargs):
         raise ConnectionError("redis down")
 
+    async def allowed(*args, **kwargs):
+        return True
+
+    # Middleware rate limit đóng khi Redis lỗi (có test riêng); ở đây chỉ kiểm tra endpoint tự nó không phụ thuộc Redis.
+    monkeypatch.setattr(ratelimit, "hit", allowed)
     monkeypatch.setattr(redis_client.connection_pool, "get_connection", broken)
     r = await _register(client)
     assert r.status_code == 201, r.text
