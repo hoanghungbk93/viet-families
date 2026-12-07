@@ -6,6 +6,7 @@ from app.models.expenses import ExpenseCategory
 from app.models.family import Person, Relationship
 from app.models.groups import Group, Invite, Membership
 from app.models.notify import EmailOutbox
+from app.models.schedules import Schedule, ScheduleException
 
 __all__ = [
     "AuditLog",
@@ -19,6 +20,8 @@ __all__ = [
     "RefreshToken",
     "Relationship",
     "Role",
+    "Schedule",
+    "ScheduleException",
     "Timestamped",
     "User",
     "utcnow",

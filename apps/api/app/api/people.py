@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import DbId, current_membership, current_user, if_match
 from app.core.db import get_session
 from app.core.errors import AppError
-from app.models import Group, Membership, Person, Relationship, User
+from app.models import Group, Membership, Person, Relationship, Schedule, User
 from app.models.base import utcnow
 from app.schemas.people import (
     DEATH_FIELDS,
@@ -46,7 +46,9 @@ def _conflict() -> AppError:
 
 
 async def person_in_use(session: AsyncSession, person_id: int) -> str | None:
-    """Mã lỗi nếu người này còn được dùng ở nơi khác (Task 8: "person_has_schedules"), không thì None."""
+    """Mã lỗi nếu người này còn được dùng ở nơi khác, không thì None."""
+    if (await session.execute(select(Schedule.id).where(Schedule.person_id == person_id).limit(1))).first():
+        return "person_has_schedules"
     return None
 
 
@@ -147,13 +149,17 @@ async def delete_person(
         raise _conflict()
     if (busy := await person_in_use(session, person_id)) is not None:
         raise AppError(busy, "Người này còn đang được dùng, không xoá được", 409)
-    deleted = (
-        await session.execute(
-            delete(Person)
-            .where(Person.id == person_id, Person.group_id == m.group_id, Person.version == version)
-            .returning(Person.id)
-        )
-    ).first()
+    try:
+        deleted = (
+            await session.execute(
+                delete(Person)
+                .where(Person.id == person_id, Person.group_id == m.group_id, Person.version == version)
+                .returning(Person.id)
+            )
+        ).first()
+    except IntegrityError:  # lịch học mới được tạo sau lúc kiểm: FK ON DELETE RESTRICT chặn
+        await session.rollback()
+        raise AppError("person_has_schedules", "Người này còn thời khoá biểu, không xoá được", 409) from None
     if deleted is None:
         await session.rollback()
         raise _conflict()
