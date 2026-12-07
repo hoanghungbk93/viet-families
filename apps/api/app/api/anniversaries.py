@@ -7,7 +7,8 @@ from app.core.db import get_session
 from app.core.timeutil import vn_today
 from app.models import Membership, Person
 from app.schemas.people import AnniversaryOut
-from app.services.lunar import anniversary_date, solar_to_lunar
+from app.services.anniversaries import anniversary_of
+from app.services.lunar import solar_to_lunar
 
 router = APIRouter(tags=["anniversaries"])
 
@@ -31,9 +32,9 @@ async def anniversaries(
     ).scalars()
     out = []
     for p in people:
-        if p.death_lunar_year is not None and p.death_lunar_year >= lunar_year:
+        d = anniversary_of(p, lunar_year)
+        if d is None:
             continue  # chưa có giỗ trước hoặc trong năm mất
-        d = anniversary_date(p.death_lunar_day, p.death_lunar_month, p.death_is_leap_month, lunar_year)
         out.append(
             AnniversaryOut(
                 person_id=p.id, full_name=p.full_name, lunar_day=p.death_lunar_day, lunar_month=p.death_lunar_month, date=d

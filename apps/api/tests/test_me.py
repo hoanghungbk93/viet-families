@@ -222,7 +222,6 @@ async def test_delete_revokes_refresh_tokens(client, session):
     assert (await session.execute(select(func.count()).select_from(RefreshToken))).scalar_one() == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bảng device_tokens được tạo ở Task 11")
 async def test_delete_revokes_tokens_and_devices(client, session):
     user = await make_user(session)
     t1 = await login(client, user.email)
