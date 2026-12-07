@@ -30,9 +30,9 @@ CI (`.github/workflows/api.yml`) chạy đúng lệnh này với service postgre
 ## Triển khai (một VPS, Docker compose)
 
 1. Cài docker, `age`, `rclone` trên server. Trỏ DNS `api.<miền>` và `admin.<miền>` về server.
-2. `cd deploy && cp .env.example .env`, điền mọi giá trị (xem bảng dưới). Đặt file khoá APNs `.p8` trên server và ghi đường dẫn vào `APNS_KEY_FILE` (được mount chỉ-đọc vào api và worker).
-3. Kiểm tra cấu hình: `docker compose -f deploy/docker-compose.yml config` (phải thoát mã 0). **Chưa chạy được trên máy dev (không có docker): chạy trên server.**
-4. `docker compose up -d --build`. Container `api` chạy `alembic upgrade head` rồi mới `uvicorn` (migration lỗi thì api không lên). `worker` chạy `python -m app.worker`.
+2. `cd deploy && cp .env.example .env`, điền mọi giá trị (xem bảng dưới). `POSTGRES_PASSWORD` và `REDIS_PASSWORD` sinh bằng `openssl rand -hex 24` (được nhúng vào URL nên không được có `/`, `@`, `:`...). Mọi lệnh `docker compose` bên dưới chạy trong `deploy/`. Đặt file khoá APNs `.p8` trên server và ghi đường dẫn vào `APNS_KEY_FILE` (được mount chỉ-đọc vào api và worker).
+3. Kiểm tra cấu hình (chạy trong `deploy/`): `docker compose config` (phải thoát mã 0). **Chưa chạy được trên máy dev (không có docker): chạy trên server.**
+4. `mkdir -p admin-dist && docker compose up -d --build` (trong `deploy/`). Container `api` chạy `alembic upgrade head` rồi mới `uvicorn` (migration lỗi thì api không lên). `worker` chạy `python -m app.worker`.
 5. Caddy tự cấp HTTPS (HSTS bật): `API_DOMAIN` chuyển tới api; `ADMIN_DOMAIN` phục vụ `/privacy`, `/terms`, `/support` từ `deploy/public` và bản build admin từ `deploy/admin-dist` (plan sau).
 6. Tạo admin đầu tiên: `docker compose exec api python -m app.cli create-admin --email you@example.com` (hỏi mật khẩu; nếu email đã có thì chỉ nâng lên admin).
 
@@ -48,7 +48,7 @@ Mạng: Postgres chỉ publish `127.0.0.1:5432`; Redis không publish cổng nà
 | `EMAIL_PROVIDER`, `SMTP_HOST/PORT/USER/PASSWORD`, `EMAIL_FROM` | prod từ chối `mock` |
 | `EXPO_ACCESS_TOKEN` | push Expo |
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`, `APNS_HOST` | Live Activity qua APNs |
-| `AGE_RECIPIENT`, `BACKUP_REMOTE` | dùng cho `deploy/backup.sh` |
+| `AGE_RECIPIENT`, `BACKUP_REMOTE` | không để ở đây; đặt trong `deploy/backup.env` (xem Sao lưu) |
 
 `ENV=prod`, `DATABASE_URL`, `REDIS_URL`, `TRUSTED_PROXIES`, `APNS_KEY_PATH` do compose đặt.
 
@@ -56,23 +56,29 @@ Mạng: Postgres chỉ publish `127.0.0.1:5432`; Redis không publish cổng nà
 
 `deploy/backup.sh`: `pg_dump -Fc | age -r "$AGE_RECIPIENT"` ra `giadinh-YYYY-MM-DD.dump.age` trong `BACKUP_DIR` (mặc định `/var/backups/giadinh`), giữ 14 bản mới nhất ở máy, `rclone copy` lên `BACKUP_REMOTE` và xoá bản trên kho ngoài quá 14 ngày. Thiếu `AGE_RECIPIENT` hoặc `BACKUP_REMOTE` thì thoát mã khác 0. Khoá giải mã (age identity) giữ ngoài server; server chỉ có khoá công khai. Cấu hình `rclone` (remote) làm trước một lần bằng `rclone config`.
 
-Cron 02:30 giờ VN. Server đặt múi UTC thì 02:30 VN = 19:30 UTC hôm trước:
+Cấu hình: `cp deploy/backup.env.example deploy/backup.env` rồi điền `AGE_RECIPIENT`, `BACKUP_REMOTE` (mỗi dòng `KEY=VALUE`, không nháy). `backup.sh` tự đọc file này bằng bộ đọc an toàn (không `source`, chỉ nhận AGE_RECIPIENT, BACKUP_REMOTE, BACKUP_DIR, KEEP), nên không đụng tới `deploy/.env` của compose.
+
+Cron 02:30 giờ VN. Server đặt múi UTC thì 02:30 VN = 19:30 UTC hôm trước. Crontab cần PATH vì cron không có `/usr/local/bin` (nơi thường đặt age, rclone):
 
 ```
-30 19 * * * cd /opt/giadinh && set -a && . deploy/.env && set +a && deploy/backup.sh >> /var/log/giadinh-backup.log 2>&1
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 19 * * * /opt/giadinh/deploy/backup.sh >> /var/log/giadinh-backup.log 2>&1
 ```
 
-(Nếu server đặt múi `Asia/Ho_Chi_Minh` thì dùng `30 2 * * *`.)
+(Nếu server đặt múi `Asia/Ho_Chi_Minh` thì dùng `30 2 * * *`.) Việc xoá bản cũ chỉ chạy sau một lần sao lưu thành công: nếu sao lưu hỏng nhiều tuần thì bản cũ không bị xoá; hãy theo dõi `/var/log/giadinh-backup.log`.
 
 ### Khôi phục
 
 ```
+# chạy trong deploy/, trên máy có khoá bí mật age
 age -d -i /đường/dẫn/khoá-bí-mật.txt giadinh-YYYY-MM-DD.dump.age > restore.dump
-pg_restore --list restore.dump                      # kiểm tra đọc được
+docker compose exec -T db pg_restore --list < restore.dump     # kiểm tra đọc được
 docker compose stop api worker
-docker compose exec -T db dropdb -U giadinh giadinh && docker compose exec -T db createdb -U giadinh giadinh
+docker compose exec -T db dropdb -U giadinh --if-exists giadinh
+docker compose exec -T db createdb -U giadinh giadinh
 docker compose exec -T db pg_restore -U giadinh -d giadinh --no-owner < restore.dump
 docker compose up -d
+rm restore.dump
 ```
 
 ### Việc kiểm tra tay còn treo (máy dev không có `age` và docker)

@@ -2,9 +2,9 @@ name: api
 
 on:
   push:
-    paths: ["apps/api/**", ".github/workflows/api.yml"]
+    paths: ["apps/api/**", ".github/workflows/api.yml", "deploy/**"]
   pull_request:
-    paths: ["apps/api/**", ".github/workflows/api.yml"]
+    paths: ["apps/api/**", ".github/workflows/api.yml", "deploy/**"]
 
 jobs:
   test:
@@ -38,5 +38,5 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run pytest -q -W error

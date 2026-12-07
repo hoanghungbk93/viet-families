@@ -10,7 +10,7 @@ BACKUP = DEPLOY / "backup.sh"
 def run_backup(**env: str) -> subprocess.CompletedProcess[str]:
     # Môi trường sạch: không thừa hưởng AGE_RECIPIENT/BACKUP_REMOTE của máy chạy test.
     return subprocess.run(
-        ["bash", str(BACKUP)], env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True, timeout=30
+        ["bash", str(BACKUP)], env={"PATH": "/usr/bin:/bin", "BACKUP_ENV": "/nonexistent", **env}, capture_output=True, text=True, timeout=30
     )
 
 
@@ -49,3 +49,33 @@ def test_env_example_has_every_compose_secret() -> None:
     example = (DEPLOY / ".env.example").read_text()
     for name in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "JWT_SECRET", "OTP_SECRET", "API_DOMAIN", "ADMIN_DOMAIN", "APNS_KEY_FILE"):
         assert f"\n{name}=" in "\n" + example
+
+
+def test_backup_reads_env_file_safely(tmp_path: Path) -> None:
+    marker = tmp_path / "pwned"
+    envfile = tmp_path / "backup.env"
+    envfile.write_text(f"AGE_RECIPIENT=age1abc\nEVIL=$(touch {marker})\nBACKUP_REMOTE=a&b <c>\n")
+    result = run_backup(BACKUP_ENV=str(envfile), PATH="/usr/bin:/bin")
+    assert not marker.exists()
+    assert "thiếu biến" not in result.stderr  # đã đọc được cả hai khoá từ file
+
+
+def test_env_example_secrets_in_urls_are_hex() -> None:
+    example = (DEPLOY / ".env.example").read_text()
+    assert "openssl rand -hex 24" in example
+    assert "openssl rand -base64" in example  # chỉ dành cho JWT/OTP
+    before_pw = example.split("POSTGRES_PASSWORD=")[0]
+    assert before_pw.rstrip().splitlines()[-1].startswith("# Sinh: openssl rand -hex")
+
+
+def test_compose_bounds_logs_and_gates_worker() -> None:
+    compose = (DEPLOY / "docker-compose.yml").read_text()
+    assert compose.count("logging: *default_logging") == 5
+    assert "api: {condition: service_healthy}" in compose
+
+
+def test_privacy_names_processors_and_ip() -> None:
+    privacy = (DEPLOY / "public" / "privacy.html").read_text()
+    for needle in ("Expo", "APNs", "SMTP", "Địa chỉ IP", "Không bán dữ liệu"):
+        assert needle in privacy
+    assert "chia sẻ dữ liệu cho bên khác" not in privacy

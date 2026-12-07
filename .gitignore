@@ -2,6 +2,7 @@
 apps/api/.env.test
 .env
 deploy/.env
+deploy/backup.env
 .venv/
 __pycache__/
 .pytest_cache/

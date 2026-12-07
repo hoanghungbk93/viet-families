@@ -20,8 +20,19 @@
 <ul>
 <li>Không có quảng cáo.</li>
 <li>Không theo dõi hành vi người dùng, không dùng công cụ phân tích của bên thứ ba theo người dùng.</li>
-<li>Không bán hay chia sẻ dữ liệu cho bên khác. Dữ liệu của một Nhà không hiển thị cho Nhà khác.</li>
+<li>Không bán dữ liệu. Dữ liệu của một Nhà không hiển thị cho Nhà khác.</li>
 </ul>
+<h2>Dịch vụ bên thứ ba cần thiết</h2>
+<p>Chúng tôi chỉ chuyển dữ liệu cho các dịch vụ cần để gửi thông báo và email:</p>
+<ul>
+<li><strong>Expo (dịch vụ thông báo đẩy)</strong> nhận token thiết bị và nội dung thông báo, có thể gồm tên con, tên lớp học hoặc tên người được nhắc giỗ.</li>
+<li><strong>Apple (APNs)</strong> nhận token thiết bị và nội dung thông báo, kể cả nội dung Live Activity (ví dụ tên con, môn học, giờ học).</li>
+<li><strong>Nhà cung cấp email (SMTP)</strong> nhận địa chỉ email của bạn và nội dung email xác minh hoặc đặt lại mật khẩu.</li>
+</ul>
+<h2>Địa chỉ IP và nhật ký</h2>
+<p>Địa chỉ IP của thiết bị được dùng tạm thời để chống dò mật khẩu và giới hạn truy cập (khoảng 15 phút). Máy chủ cũng ghi địa chỉ IP trong nhật ký truy cập; nhật ký được giới hạn theo dung lượng (tối đa khoảng 30 MB mỗi dịch vụ, bản cũ bị ghi đè) nên thời gian lưu phụ thuộc lượng truy cập, thường là vài ngày.</p>
+<h2>Hàng đợi email</h2>
+<p>Địa chỉ người nhận của email đã gửi được giữ thêm tối đa khoảng 1 ngày; nội dung email bị xoá ngay khi gửi xong.</p>
 <h2>Mục đích sử dụng</h2>
 <p>Email dùng để đăng nhập, xác minh tài khoản và khôi phục mật khẩu. Dữ liệu Nhà chỉ để cả nhà dùng chung. Token thiết bị chỉ để gửi nhắc nhở.</p>
 <h2>Xoá tài khoản</h2>
