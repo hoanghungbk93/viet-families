@@ -41,8 +41,21 @@ def _invalid_refresh() -> AppError:
     return AppError("invalid_refresh_token", "Phiên đăng nhập không hợp lệ hoặc đã hết hạn", 401)
 
 
-async def _user_by_email(session: AsyncSession, email: str) -> User | None:
+# Thứ tự khoá duy nhất cho mọi thao tác trên refresh token: dòng `users` (FOR UPDATE) trước, rồi mới
+# tới dòng `refresh_tokens`. Refresh, logout, đặt lại mật khẩu, thu hồi khi dùng lại (và admin khoá ở
+# Task 13 qua lock_rows(User)) đều đi qua khoá user, nên một UPDATE thu hồi luôn bắt đầu sau khi refresh
+# song song đã commit token mới, không sót token đó (READ COMMITTED chỉ thấy snapshot lúc câu lệnh bắt đầu).
+
+
+async def _user_by_email(session: AsyncSession, email: str, lock: bool = False) -> User | None:
     stmt = select(User).where(func.lower(User.email) == email)
+    if lock:
+        stmt = stmt.with_for_update()
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def _lock_user(session: AsyncSession, user_id: int) -> User | None:
+    stmt = select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
@@ -68,7 +81,8 @@ async def _issue(
 
 
 async def revoke_all_refresh(session: AsyncSession, user_id: int) -> None:
-    """Thu hồi mọi refresh token còn sống của user. Không commit."""
+    """Thu hồi mọi refresh token còn sống của user. Không commit.
+    Caller PHẢI giữ khoá FOR UPDATE trên dòng user trước (xem thứ tự khoá ở đầu file)."""
     await session.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
@@ -77,6 +91,7 @@ async def revoke_all_refresh(session: AsyncSession, user_id: int) -> None:
 
 
 async def _revoke_family(session: AsyncSession, family_id: uuid.UUID) -> None:
+    """Không commit. Caller PHẢI giữ khoá FOR UPDATE trên dòng user của family."""
     await session.execute(
         update(RefreshToken)
         .where(RefreshToken.family_id == family_id, RefreshToken.revoked_at.is_(None))
@@ -98,7 +113,11 @@ async def register(body: RegisterIn, session: AsyncSession = Depends(get_session
     except IntegrityError:
         await session.rollback()
         raise AppError("email_taken", "Email này đã được đăng ký", 409) from None
-    await otp.request_code(user.email, "verify_email", deliver=True)
+    try:
+        await otp.request_code(user.email, "verify_email", deliver=True)
+    except AppError as exc:
+        # Tài khoản đã tạo xong; không trả lỗi (thử lại sẽ thành 409). Người dùng lấy mã qua /email/resend.
+        log.warning("register: không gửi được mã xác minh cho user %s: %s", user.id, exc.code)
     return UserOut.from_user(user)
 
 
@@ -145,15 +164,24 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
 
 @router.post("/refresh", response_model=TokenPair)
 async def refresh(body: RefreshIn, session: AsyncSession = Depends(get_session)) -> TokenPair:
-    # FOR UPDATE: hai request cùng token chạy song song thì chỉ một request xoay được.
+    token_hash = security.hash_token(body.refresh_token)
+    user_id = (
+        await session.execute(select(RefreshToken.user_id).where(RefreshToken.token_hash == token_hash))
+    ).scalar_one_or_none()
+    if user_id is None:
+        raise _invalid_refresh()
+    # Khoá user rồi khoá token (thứ tự chung): hai refresh cùng token, hoặc refresh chạy đua với
+    # logout/đặt lại mật khẩu/thu hồi, đi lần lượt. Đọc lại token sau khi có khoá.
+    user = await _lock_user(session, user_id)
     row = (
         await session.execute(
             select(RefreshToken)
-            .where(RefreshToken.token_hash == security.hash_token(body.refresh_token))
+            .where(RefreshToken.token_hash == token_hash)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if row is None:
+    if user is None or row is None:
         raise _invalid_refresh()
 
     if row.revoked_at is not None:
@@ -167,10 +195,7 @@ async def refresh(body: RefreshIn, session: AsyncSession = Depends(get_session))
             raise AppError("refresh_reused", "Phiên đăng nhập đã bị thu hồi, vui lòng đăng nhập lại", 401)
         raise AppError("refresh_superseded", "Phiên đăng nhập vừa được gia hạn ở request khác", 401)
 
-    if row.expires_at <= utcnow():
-        raise _invalid_refresh()
-    user = await session.get(User, row.user_id)
-    if user is None or not user.is_active:
+    if row.expires_at <= utcnow() or not user.is_active:
         raise _invalid_refresh()
     return await _issue(session, user, row.family_id, replaces=row)
 
@@ -179,10 +204,13 @@ async def refresh(body: RefreshIn, session: AsyncSession = Depends(get_session))
 async def logout(body: RefreshIn, session: AsyncSession = Depends(get_session)) -> Response:
     row = (
         await session.execute(
-            select(RefreshToken).where(RefreshToken.token_hash == security.hash_token(body.refresh_token))
+            select(RefreshToken.user_id, RefreshToken.family_id).where(
+                RefreshToken.token_hash == security.hash_token(body.refresh_token)
+            )
         )
-    ).scalar_one_or_none()
+    ).one_or_none()
     if row is not None:
+        await _lock_user(session, row.user_id)
         await _revoke_family(session, row.family_id)
         await session.commit()
     return Response(status_code=204)
@@ -200,7 +228,7 @@ async def forgot_password(body: EmailIn, session: AsyncSession = Depends(get_ses
 async def reset_password(body: PasswordResetIn, session: AsyncSession = Depends(get_session)) -> Response:
     security.check_password_policy(body.new_password)  # trước khi tiêu mã, để mật khẩu yếu không làm mất mã
     await otp.verify_code(body.email, "reset_password", body.code)
-    user = await _user_by_email(session, body.email)
+    user = await _user_by_email(session, body.email, lock=True)
     if user is None or not user.is_active:
         raise AppError("otp_invalid", "Mã không đúng hoặc đã hết hạn", 400)
     user.password_hash = await security.hash_password_async(body.new_password)

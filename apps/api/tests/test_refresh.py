@@ -6,7 +6,7 @@ from sqlalchemy import func, select, update
 from app.api import auth as auth_api
 from app.core import security
 from app.models import RefreshToken
-from tests.factories import client_at, login, make_user
+from tests.factories import client_at, latest_code, login, make_user
 
 REFRESH = "/api/v1/auth/refresh"
 
@@ -104,6 +104,8 @@ async def test_concurrent_refresh_one_wins(client, session, monkeypatch):
     async with client_at("127.0.0.2") as c2:
         r1, r2 = await asyncio.gather(_refresh(client, a.refresh_token), _refresh(c2, a.refresh_token))
     assert sorted([r1.status_code, r2.status_code]) == [200, 401]
+    loser = r1 if r1.status_code == 401 else r2
+    assert loser.json()["error"]["code"] == "refresh_superseded"
 
     issued = (
         await session.execute(select(func.count()).select_from(RefreshToken).where(RefreshToken.family_id == family_id))
@@ -149,3 +151,86 @@ async def test_refresh_inactive_user_401(client, session):
     await session.commit()
     r = await _refresh(client, a.refresh_token)
     assert r.status_code == 401
+
+
+# --- Thu hồi chạy đua với refresh: không được sót token mà refresh song song vừa cấp. ---
+
+
+def _slow_issue(monkeypatch, seconds: float = 0.5) -> None:
+    """Refresh giữ khoá (đã đọc token) thêm `seconds` trước khi cấp token mới."""
+    real_issue = auth_api._issue
+
+    async def slow_issue(*args, **kwargs):
+        await asyncio.sleep(seconds)
+        return await real_issue(*args, **kwargs)
+
+    monkeypatch.setattr(auth_api, "_issue", slow_issue)
+
+
+async def _after(delay: float, coro):
+    await asyncio.sleep(delay)
+    return await coro
+
+
+async def _live_tokens(session, user_id: int) -> int:
+    stmt = select(func.count()).select_from(RefreshToken).where(
+        RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None)
+    )
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def _assert_none_usable(client, session, user_id: int, refresh_response) -> None:
+    assert await _live_tokens(session, user_id) == 0
+    if refresh_response.status_code == 200:
+        r = await _refresh(client, refresh_response.json()["refresh_token"])
+        assert r.status_code == 401
+
+
+async def test_logout_racing_refresh_leaves_no_live_token(client, session, monkeypatch):
+    user = await make_user(session)
+    a = await login(client, user.email)
+    _slow_issue(monkeypatch)
+    async with client_at("127.0.0.2") as c2:
+        r_refresh, r_logout = await asyncio.gather(
+            _refresh(client, a.refresh_token),
+            _after(0.1, c2.post("/api/v1/auth/logout", json={"refresh_token": a.refresh_token})),
+        )
+    assert r_logout.status_code == 204
+    await _assert_none_usable(client, session, user.id, r_refresh)
+
+
+async def test_reset_racing_refresh_leaves_no_live_token(client, session, monkeypatch):
+    user = await make_user(session, email="an@mail.com")
+    a = await login(client, user.email)
+    await client.post("/api/v1/auth/password/forgot", json={"email": user.email})
+    code = await latest_code(user.email)
+    _slow_issue(monkeypatch)
+    body = {"email": user.email, "code": code, "new_password": "mat-khau-moi-rat-dai-2"}
+    async with client_at("127.0.0.2") as c2:
+        r_refresh, r_reset = await asyncio.gather(
+            _refresh(client, a.refresh_token),
+            _after(0.05, c2.post("/api/v1/auth/password/reset", json=body)),
+        )
+    assert r_reset.status_code == 204, r_reset.text
+    await _assert_none_usable(client, session, user.id, r_refresh)
+
+
+async def test_reuse_detection_racing_refresh_leaves_no_live_token(client, session, monkeypatch):
+    user = await make_user(session)
+    a = await login(client, user.email)
+    b = (await _refresh(client, a.refresh_token)).json()["refresh_token"]
+    await session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.token_hash == security.hash_token(a.refresh_token))
+        .values(revoked_at=RefreshToken.revoked_at - timedelta(seconds=11))
+    )
+    await session.commit()
+    _slow_issue(monkeypatch)
+    async with client_at("127.0.0.2") as c2:
+        r_refresh, r_reuse = await asyncio.gather(
+            _refresh(client, b),  # chủ thật xoay B ...
+            _after(0.1, _refresh(c2, a.refresh_token)),  # ... đúng lúc kẻ trộm dùng lại A
+        )
+    assert r_reuse.status_code == 401
+    assert r_reuse.json()["error"]["code"] == "refresh_reused"
+    await _assert_none_usable(client, session, user.id, r_refresh)

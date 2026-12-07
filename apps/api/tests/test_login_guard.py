@@ -97,3 +97,13 @@ async def test_redis_down_login_503(session, monkeypatch):
         r = await _post(c, user.email, DEFAULT_PASSWORD)
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "unavailable"
+
+
+async def test_parallel_burst_cannot_pass_lock(session):
+    user = await make_user(session)
+    async with client_at("1.1.1.1") as c:
+        results = await asyncio.gather(*(_post(c, user.email, WRONG) for _ in range(20)))
+    codes = sorted(r.status_code for r in results)
+    assert codes.count(401) <= 10
+    assert codes.count(429) == 20 - codes.count(401)
+    assert all(r.json()["error"]["code"] == "login_locked" for r in results if r.status_code == 429)

@@ -45,6 +45,25 @@ async def test_register_weak_password_422(client, session):
     assert (await session.execute(select(User))).first() is None
 
 
+async def test_register_succeeds_when_send_limit_exhausted(client, session):
+    # Kẻ xấu dùng hết lượt gửi mã của email trước khi chủ thật đăng ký.
+    for _ in range(3):
+        assert (await client.post(f"{API}/email/resend", json={"email": "an@mail.com"})).status_code == 204
+    r = await _register(client)
+    assert r.status_code == 201, r.text
+    assert await _outbox_recipients(session) == []
+    await login(client, "an@mail.com")
+
+
+async def test_register_succeeds_when_redis_down(client, session, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_client.connection_pool, "get_connection", broken)
+    r = await _register(client)
+    assert r.status_code == 201, r.text
+
+
 async def test_register_queues_verify_email(client, session):
     await _register(client, " An@Mail.com ")
     rows = (await session.execute(select(EmailOutbox))).scalars().all()

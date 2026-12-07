@@ -30,11 +30,17 @@ def delay_seconds(email_failures: int) -> float:
 
 
 async def check(email: str, ip: str) -> None:
+    """Giữ chỗ một lượt thử cho (email, IP) bằng INCR nguyên tử *trước* khi kiểm mật khẩu, để một loạt
+    request song song không lọt qua ngưỡng. Lượt đúng mật khẩu được xoá ở record_success."""
     key = _pair_key(email, ip)
+    threshold, window = settings.login_fail_threshold, settings.login_fail_window_seconds
     async with redis_or_503() as r:
         async with r.pipeline(transaction=True) as pipe:
-            count, ttl = await pipe.get(key).ttl(key).execute()
-    if int(count or 0) >= settings.login_fail_threshold:
+            count, _, ttl = await pipe.incr(key).expire(key, window, nx=True).ttl(key).execute()
+        if count == threshold:
+            await r.expire(key, window)  # lượt cuối được phép: khoá đủ 15 phút tính từ lúc này
+            ttl = window
+    if count > threshold:
         raise AppError(
             "login_locked",
             "Bạn đã nhập sai quá nhiều lần, vui lòng thử lại sau 15 phút",
@@ -49,19 +55,11 @@ async def email_failures(email: str) -> int:
 
 
 async def record_failure(email: str, ip: str) -> int:
-    pair, by_email = _pair_key(email, ip), _email_key(email)
-    window = settings.login_fail_window_seconds
+    """Lượt (email, IP) đã được tính ở check(); ở đây chỉ đếm theo email để làm chậm."""
+    by_email = _email_key(email)
     async with redis_or_503() as r:
         async with r.pipeline(transaction=True) as pipe:
-            pair_count, _, email_count, _ = await (
-                pipe.incr(pair)
-                .expire(pair, window, nx=True)
-                .incr(by_email)
-                .expire(by_email, EMAIL_WINDOW_SECONDS, nx=True)
-                .execute()
-            )
-        if pair_count == settings.login_fail_threshold:
-            await r.expire(pair, window)  # khoá đủ 15 phút tính từ lúc bị khoá
+            email_count, _ = await pipe.incr(by_email).expire(by_email, EMAIL_WINDOW_SECONDS, nx=True).execute()
     return int(email_count)
 
 
