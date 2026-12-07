@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_membership, current_user, require_owner
+from app.api.deps import DbId, current_membership, current_user, require_owner
 from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.ratelimit import hit, retry_after
@@ -96,7 +96,7 @@ async def list_invites(m: Membership = Depends(require_owner), session: AsyncSes
 
 @router.delete("/me/invites/{invite_id}", status_code=204)
 async def revoke_invite(
-    invite_id: int,
+    invite_id: DbId,
     user: User = Depends(current_user),
     _: Membership = Depends(require_owner),
     session: AsyncSession = Depends(get_session),
@@ -132,7 +132,7 @@ async def leave(
 
 @router.post("/me/members/{user_id}/transfer-owner", status_code=204)
 async def transfer_owner(
-    user_id: int, m: Membership = Depends(require_owner), session: AsyncSession = Depends(get_session)
+    user_id: DbId, m: Membership = Depends(require_owner), session: AsyncSession = Depends(get_session)
 ):
     await svc.transfer_owner(session, m, user_id)
     return Response(status_code=204)
@@ -140,7 +140,7 @@ async def transfer_owner(
 
 @router.delete("/me/members/{user_id}", status_code=204)
 async def remove_member(
-    user_id: int, m: Membership = Depends(require_owner), session: AsyncSession = Depends(get_session)
+    user_id: DbId, m: Membership = Depends(require_owner), session: AsyncSession = Depends(get_session)
 ):
     await svc.remove_member(session, m, user_id)
     return Response(status_code=204)

@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.api import auth, health, households
+from app.api import anniversaries, auth, health, households, people
 from app.core.config import settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
@@ -15,6 +15,8 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(households.router, prefix="/api/v1")
+    app.include_router(people.router, prefix="/api/v1")
+    app.include_router(anniversaries.router, prefix="/api/v1")
     return app
 
 
