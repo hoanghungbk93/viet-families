@@ -29,6 +29,8 @@ if not _db_name.endswith("_test"):
 os.environ["DATABASE_URL"] = _env["TEST_DATABASE_URL"]
 os.environ["REDIS_URL"] = _env["TEST_REDIS_URL"]
 os.environ["ENV"] = "test"
+os.environ.setdefault("JWT_SECRET", "test-jwt-secret-not-for-prod-0123456789abcdef")
+os.environ.setdefault("OTP_SECRET", "test-otp-secret-not-for-prod-0123456789abcdef")
 
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402

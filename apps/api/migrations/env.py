@@ -5,6 +5,7 @@ from alembic import context
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import settings
+import app.models  # noqa: F401  (đăng ký model vào metadata)
 from app.models.base import Base
 
 config = context.config

@@ -12,6 +12,8 @@ dependencies = [
   "pydantic-settings>=2.3",
   "redis>=5.0",
   "httpx>=0.27",
+  "bcrypt>=5.1.0",
+  "pyjwt>=2.15.1",
 ]
 
 [dependency-groups]
