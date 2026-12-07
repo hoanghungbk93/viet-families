@@ -221,6 +221,12 @@ Mọi bảng dữ liệu gia đình có `group_id`. Mọi truy vấn lọc qua m
 
 Dùng **"nhóm" chung** (`groups.kind = household`) để giai đoạn 2 thêm `kind = clan` (Họ) mà không phải đổi bảng.
 
+**[Claude chọn] Giai đoạn 2, Họ có cây riêng**, không dùng chung dòng `people` với các Nhà:
+
+- Họ là một group có các dòng `people` của riêng nó.
+- Một Nhà "đưa người vào Họ" bằng một bảng liên kết, thêm ở giai đoạn 2: `person_links(household_person_id, clan_person_id)`. Bảng này dùng để đồng bộ ngày giỗ và gộp trùng.
+- Giai đoạn 1 không phải làm thêm gì. Cấu trúc hiện tại đủ, và sau này không phải chuyển dữ liệu.
+
 | Bảng | Cột chính | Ghi chú |
 |---|---|---|
 | `users` | email (unique, lower), password_hash, display_name, role (`user`/`admin`), is_active, email_verified_at, created_at | Vai trò toàn hệ thống |
@@ -258,6 +264,13 @@ Dùng **"nhóm" chung** (`groups.kind = household`) để giai đoạn 2 thêm `
 
 **[Claude chọn]** Mỗi tài khoản thuộc **nhiều nhất một Nhà** ở giai đoạn 1. Lý do: giao diện đơn giản. Dữ liệu vẫn để sẵn cho nhiều Nhà (memberships), nên sau này mở ra được.
 
+**[Claude chọn] Vào Nhà lần đầu:**
+
+- Sau khi đăng ký, app hỏi rõ: **"Tạo Nhà mới"** hay **"Tôi có mã mời"**. Mục đích là tránh vợ và chồng mỗi người tự tạo một Nhà.
+- Đã ở trong một Nhà mà muốn vào Nhà khác thì phải rời Nhà cũ trước.
+  - Nếu là người cuối cùng của Nhà cũ, app báo rõ dữ liệu Nhà cũ sẽ bị xoá và bắt xác nhận.
+- Giai đoạn 1 **không gộp hai Nhà**.
+
 ### 6.5 Xoá tài khoản
 
 Có hai trường hợp:
@@ -293,7 +306,13 @@ Có hai trường hợp:
 - Thông báo cục bộ không tới các máy khác trong Nhà.
 - Người dùng ít mở app thì lịch nhắc cục bộ sẽ cạn.
 
-**Worker** chạy mỗi phút, tìm việc cần nhắc và gửi push:
+**[Claude chọn] Mỗi người tự chọn nhận nhắc gì**, để không bị thông báo dồn dập. Thêm bảng `reminder_prefs(user_id, group_id, person_id null, kind, enabled)`:
+
+- **Lịch học:** mỗi thành viên bật hoặc tắt theo từng con. Mặc định bật hết. Live Activity chỉ chạy cho những con đang được theo dõi.
+- **Giỗ:** một công tắc chung, mặc định bật. Tắt được riêng từng người đã mất.
+- **Push-to-start Live Activity:** không phát tiếng. Thông báo có tiếng chỉ là lời nhắc trước giờ học.
+
+**Worker** chạy mỗi phút, tìm việc cần nhắc và gửi push theo `reminder_prefs`:
 
 - **Nhắc giờ học:** trước `remind_minutes_before`, gửi cho mọi thành viên Nhà. Tôn trọng `schedule_exceptions`.
 - **Nhắc giỗ:** 08:00 giờ Việt Nam, trước 7 ngày, trước 1 ngày và đúng ngày.
@@ -398,7 +417,10 @@ Có hai trường hợp:
   - `admin.<tên miền>`;
   - trang công khai `/privacy`, `/terms`, `/support`.
 - Postgres và Redis chỉ nghe `127.0.0.1`.
-- Backup: `pg_dump` mỗi đêm, giữ 14 bản, đẩy ra kho ngoài server.
+- Backup:
+  - `pg_dump` mỗi đêm, giữ 14 bản.
+  - **[Claude chọn]** Mã hoá bằng `age` trước khi đẩy ra kho ngoài server. Khoá giải mã không để trên server.
+  - Kho cụ thể (S3, B2, VPS khác…) do anh chọn, xem mục 14.
 - Mobile:
   - build theo skill `expo-eas-build` (build local mặc định);
   - OTA theo kênh `staging` / `production`;
@@ -416,4 +438,5 @@ Có hai trường hợp:
 
 - Tên app, tên miền, bundle id.
 - Tài khoản Apple Developer và Google Play dùng tài khoản nào.
+- Kho để chứa bản sao lưu (S3, Backblaze B2, VPS khác…).
 - Server đặt ở đâu. Server .8 Contabo đang chạy hub Xóm Vui nhưng đặt ở châu Âu, nên từ Việt Nam mỗi lần gọi mất thêm khoảng 250 ms. Thuê VPS ở Singapore hoặc Việt Nam thì nhanh hơn.
