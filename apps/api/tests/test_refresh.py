@@ -234,3 +234,29 @@ async def test_reuse_detection_racing_refresh_leaves_no_live_token(client, sessi
     assert r_reuse.status_code == 401
     assert r_reuse.json()["error"]["code"] == "refresh_reused"
     await _assert_none_usable(client, session, user.id, r_refresh)
+
+
+async def test_login_racing_reset_leaves_no_live_token(client, session, monkeypatch):
+    user = await make_user(session, email="an@mail.com")
+    await client.post("/api/v1/auth/password/forgot", json={"email": user.email})
+    code = await latest_code(user.email)
+
+    # Login kiểm xong mật khẩu cũ rồi chờ; reset commit đúng lúc đó.
+    real_verify = security.verify_password_async
+
+    async def slow_verify(pw: str, hashed: str) -> bool:
+        ok = await real_verify(pw, hashed)
+        await asyncio.sleep(0.5)
+        return ok
+
+    monkeypatch.setattr(security, "verify_password_async", slow_verify)
+    body = {"email": user.email, "code": code, "new_password": "mat-khau-moi-rat-dai-2"}
+    async with client_at("127.0.0.2") as c2:
+        r_login, r_reset = await asyncio.gather(
+            client.post("/api/v1/auth/login", json={"email": user.email, "password": "mat-khau-du-dai-1"}),
+            _after(0.1, c2.post("/api/v1/auth/password/reset", json=body)),
+        )
+    assert r_reset.status_code == 204, r_reset.text
+    assert r_login.status_code == 401
+    assert r_login.json()["error"]["code"] == "invalid_credentials"
+    assert await _live_tokens(session, user.id) == 0

@@ -42,9 +42,10 @@ def _invalid_refresh() -> AppError:
 
 
 # Thứ tự khoá duy nhất cho mọi thao tác trên refresh token: dòng `users` (FOR UPDATE) trước, rồi mới
-# tới dòng `refresh_tokens`. Refresh, logout, đặt lại mật khẩu, thu hồi khi dùng lại (và admin khoá ở
-# Task 13 qua lock_rows(User)) đều đi qua khoá user, nên một UPDATE thu hồi luôn bắt đầu sau khi refresh
-# song song đã commit token mới, không sót token đó (READ COMMITTED chỉ thấy snapshot lúc câu lệnh bắt đầu).
+# tới dòng `refresh_tokens`. Login (lúc cấp token), refresh, logout, đặt lại mật khẩu, thu hồi khi dùng
+# lại (và admin khoá ở Task 13 qua lock_rows(User)) đều đi qua khoá user, nên một UPDATE thu hồi luôn
+# bắt đầu sau khi request song song đã commit token mới, không sót token đó (READ COMMITTED chỉ thấy
+# snapshot lúc câu lệnh bắt đầu).
 
 
 async def _user_by_email(session: AsyncSession, email: str, lock: bool = False) -> User | None:
@@ -154,6 +155,11 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
     # Email lạ vẫn chạy bcrypt (hash giả) để thời gian trả lời không lộ email nào đã đăng ký.
     hashed = user.password_hash if user is not None else security.DUMMY_HASH
     password_ok = await security.verify_password_async(body.password, hashed)
+    if user is not None and user.is_active and password_ok:
+        # Khoá user rồi kiểm lại: nếu đặt lại mật khẩu (hoặc admin khoá) commit trong lúc chạy bcrypt,
+        # không được cấp token bằng mật khẩu cũ.
+        user = await _lock_user(session, user.id)
+        password_ok = user is not None and user.password_hash == hashed
     if user is None or not user.is_active or not password_ok:
         await login_guard.record_failure(body.email, ip)
         raise _invalid_credentials()
@@ -228,10 +234,11 @@ async def forgot_password(body: EmailIn, session: AsyncSession = Depends(get_ses
 async def reset_password(body: PasswordResetIn, session: AsyncSession = Depends(get_session)) -> Response:
     security.check_password_policy(body.new_password)  # trước khi tiêu mã, để mật khẩu yếu không làm mất mã
     await otp.verify_code(body.email, "reset_password", body.code)
+    new_hash = await security.hash_password_async(body.new_password)  # bcrypt trước, không giữ khoá lâu
     user = await _user_by_email(session, body.email, lock=True)
     if user is None or not user.is_active:
         raise AppError("otp_invalid", "Mã không đúng hoặc đã hết hạn", 400)
-    user.password_hash = await security.hash_password_async(body.new_password)
+    user.password_hash = new_hash
     await revoke_all_refresh(session, user.id)
     await session.commit()
     return Response(status_code=204)
