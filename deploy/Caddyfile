@@ -1,0 +1,39 @@
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}
+
+{$API_DOMAIN} {
+	encode gzip
+	import security_headers
+	reverse_proxy api:8000
+}
+
+{$ADMIN_DOMAIN} {
+	encode gzip
+	import security_headers
+
+	handle /privacy {
+		rewrite * /privacy.html
+		root * /srv/public
+		file_server
+	}
+	handle /terms {
+		rewrite * /terms.html
+		root * /srv/public
+		file_server
+	}
+	handle /support {
+		rewrite * /support.html
+		root * /srv/public
+		file_server
+	}
+	handle {
+		root * /srv/admin
+		try_files {path} /index.html
+		file_server
+	}
+}
