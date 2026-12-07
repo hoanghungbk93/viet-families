@@ -38,6 +38,15 @@ CI (`.github/workflows/api.yml`) chạy đúng lệnh này với service postgre
 
 Mạng: Postgres chỉ publish `127.0.0.1:5432`; Redis không publish cổng nào (có `--requirepass`, `REDIS_URL` mang mật khẩu). Caddy có IP cố định `172.28.0.10` trong mạng compose; `TRUSTED_PROXIES` và `--forwarded-allow-ips` chỉ chứa IP đó, nên chỉ X-Forwarded-For do Caddy gắn mới được tin để lấy IP client. Cổng 80/443 do Caddy mở. Đừng mở thêm cổng nào khác trên firewall.
 
+### Máy chủ đã có nginx (server .8)
+
+Server .8 có nginx của máy giữ 80/443 và Postgres của máy ở 127.0.0.1:5432, nên không chạy Caddy:
+
+1. Code ở `/opt/giadinhviet` (rsync từ repo). Trong `deploy/.env` thêm `TRUSTED_PROXY_IP=172.28.0.1` và `API_HOST_PORT=8320`.
+2. `cd /opt/giadinhviet/deploy && docker compose -f docker-compose.yml -f docker-compose.host-nginx.yml up -d --build`.
+3. `cp nginx/giadinhviet.conf /etc/nginx/sites-available/giadinhviet && ln -s ../sites-available/giadinhviet /etc/nginx/sites-enabled/ && nginx -t && systemctl reload nginx`, rồi `certbot --nginx -d giadinhviet.itmf.com.vn -d api.giadinhviet.itmf.com.vn`.
+4. Chưa có SMTP thì đặt `APP_ENV=staging` trong `deploy/.env` (mã xác minh không được gửi đi); có SMTP rồi thì bỏ dòng đó (mặc định prod) và điền `EMAIL_PROVIDER=smtp`, `SMTP_*`.
+
 ### Biến môi trường (`deploy/.env`)
 
 | Biến | Ghi chú |

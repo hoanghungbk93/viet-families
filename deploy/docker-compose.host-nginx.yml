@@ -1,0 +1,9 @@
+# Dùng khi máy chủ đã có nginx giữ cổng 80/443 (vd. server .8):
+#   docker compose -f docker-compose.yml -f docker-compose.host-nginx.yml up -d --build
+# Caddy không chạy; api mở 127.0.0.1:${API_HOST_PORT} cho nginx của máy chủ (deploy/nginx/giadinhviet.conf).
+# Đặt TRUSTED_PROXY_IP=172.28.0.1 trong .env: nginx đi vào container qua gateway của mạng compose.
+services:
+  api:
+    ports: ["127.0.0.1:${API_HOST_PORT:-8320}:8000"]
+  caddy:
+    profiles: ["caddy"]

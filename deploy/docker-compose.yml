@@ -1,4 +1,5 @@
 # Chạy: cd deploy && cp .env.example .env && (điền giá trị) && docker compose up -d --build
+# Máy chủ đã có nginx chiếm 80/443: thêm -f docker-compose.host-nginx.yml (README, mục nginx có sẵn).
 name: giadinh
 
 x-logging: &default_logging
@@ -15,7 +16,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?đặt POSTGRES_PASSWORD trong deploy/.env}
       POSTGRES_DB: giadinh
     volumes: [pgdata:/var/lib/postgresql/data]
-    ports: ["127.0.0.1:5432:5432"]   # chỉ localhost, không bao giờ 0.0.0.0
+    # Không publish cổng: backup dùng `docker compose exec db pg_dump`.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U giadinh -d giadinh"]
       interval: 5s
@@ -47,14 +48,15 @@ services:
     command: >
       sh -c "alembic upgrade head &&
       exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
-      --proxy-headers --forwarded-allow-ips=172.28.0.10"
+      --proxy-headers --forwarded-allow-ips=${TRUSTED_PROXY_IP:-172.28.0.10}"
     env_file: [.env]
     environment: &app_env
-      ENV: prod
+      ENV: ${APP_ENV:-prod}   # chưa có SMTP thì đặt APP_ENV=staging (mã email chỉ nằm trong Redis, không gửi)
       DATABASE_URL: postgresql+asyncpg://giadinh:${POSTGRES_PASSWORD}@db:5432/giadinh
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
-      # Chỉ Caddy (IP cố định trong mạng compose) được tin X-Forwarded-For.
-      TRUSTED_PROXIES: '["172.28.0.10/32"]'
+      # Chỉ proxy phía trước được tin X-Forwarded-For: Caddy (IP cố định 172.28.0.10),
+      # hoặc nginx của máy chủ (đi vào qua gateway 172.28.0.1, xem docker-compose.host-nginx.yml).
+      TRUSTED_PROXIES: '["${TRUSTED_PROXY_IP:-172.28.0.10}/32"]'
       APNS_KEY_PATH: /run/secrets/apns.p8
     volumes:
       - ${APNS_KEY_FILE:?đặt APNS_KEY_FILE (đường dẫn file .p8 trên server)}:/run/secrets/apns.p8:ro
