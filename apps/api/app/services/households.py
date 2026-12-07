@@ -250,3 +250,23 @@ async def remove_member(session: AsyncSession, owner_m: Membership, user_id: int
     await session.execute(delete(Membership).where(Membership.id == target.id))
     record_audit(session, mine.user_id, "household.remove_member", "group", group.id, {"user_id": user_id})
     await session.commit()
+
+
+async def delete_account(session: AsyncSession, user: User) -> None:
+    """Xoá tài khoản theo spec 6.5. Khoá user trước (cũng chặn token song song), rồi đi đúng đường khoá
+    của `_scope`. Kiểm quy tắc chủ nhà TRƯỚC khi xoá user (xoá user kéo theo xoá membership)."""
+    from app.api.auth import revoke_all_refresh  # tránh import vòng ở đầu file
+
+    await _lock_users(session, [user.id])
+    if await _group_id_of(session, user.id) is not None:
+        group, members, mine = await _scope(session, user.id)
+        others = [m for m in members if m.user_id != user.id]
+        if not others:
+            record_audit(session, None, "household.delete", "group", group.id, {"name": group.name, "reason": "last_member_deleted_account"})
+            await session.execute(delete(Group).where(Group.id == group.id))
+        elif mine.role == "owner" and not any(m.role == "owner" for m in others):
+            raise AppError("must_transfer_owner", "Hãy chuyển quyền chủ nhà cho người khác trước khi xoá tài khoản", 409)
+    await revoke_all_refresh(session, user.id)
+    record_audit(session, None, "account_deleted", "user", None, {"user_id": user.id})
+    await session.execute(delete(User).where(User.id == user.id))
+    await session.commit()

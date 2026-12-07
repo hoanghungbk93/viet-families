@@ -21,13 +21,14 @@ def _normalize(v: object) -> object:
 
 Email = Annotated[str, BeforeValidator(_normalize), AfterValidator(_check_email)]
 Password = Annotated[str, Field(min_length=1, max_length=128)]
+DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 OtpCode = Annotated[str, StringConstraints(pattern=r"^\d{6}$")]
 
 
 class RegisterIn(BaseModel):
     email: Email
     password: Password
-    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    display_name: DisplayName
 
 
 class LoginIn(BaseModel):

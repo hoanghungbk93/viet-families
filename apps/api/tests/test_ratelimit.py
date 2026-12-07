@@ -76,7 +76,7 @@ async def test_redis_down_auth_closed_api_open(client, monkeypatch):
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "unavailable"
     h = {"Authorization": f"Bearer {create_access_token(1, 'user')}"}
-    r = await client.get("/api/v1/nope", headers=h)
+    r = await client.get("/api/v1/me", headers=h)
     assert r.status_code not in (503, 429)
 
 

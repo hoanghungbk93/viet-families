@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.api import anniversaries, auth, expenses, health, households, people, schedules
+from app.api import anniversaries, auth, expenses, health, households, me, people, schedules
 from app.core.config import settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
@@ -14,6 +14,7 @@ def create_app() -> FastAPI:
     app.add_middleware(RateLimitMiddleware)
     app.include_router(health.router)
     app.include_router(auth.router, prefix="/api/v1")
+    app.include_router(me.router, prefix="/api/v1")
     app.include_router(households.router, prefix="/api/v1")
     app.include_router(people.router, prefix="/api/v1")
     app.include_router(anniversaries.router, prefix="/api/v1")
