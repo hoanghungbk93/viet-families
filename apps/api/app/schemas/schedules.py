@@ -3,6 +3,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.timeutil import BoundedDate
+
 
 def _naive(v: time | None) -> time | None:
     if v is not None and v.tzinfo is not None:
@@ -30,8 +32,8 @@ class ScheduleIn(BaseModel):
     weekday: int = Field(ge=1, le=7)
     start_time: time
     end_time: time
-    valid_from: date
-    valid_to: date | None = None
+    valid_from: BoundedDate
+    valid_to: BoundedDate | None = None
     remind_minutes_before: int = Field(default=15, ge=0, le=240)
     _title = field_validator("title")(_title)
     _naive = field_validator("start_time", "end_time")(_naive)
@@ -50,8 +52,8 @@ class SchedulePatch(BaseModel):
     weekday: int | None = Field(default=None, ge=1, le=7)
     start_time: time | None = None
     end_time: time | None = None
-    valid_from: date | None = None
-    valid_to: date | None = None
+    valid_from: BoundedDate | None = None
+    valid_to: BoundedDate | None = None
     remind_minutes_before: int | None = Field(default=None, ge=0, le=240)
     _naive = field_validator("start_time", "end_time")(_naive)
 
@@ -69,7 +71,7 @@ class SchedulePatch(BaseModel):
 
 
 class ExceptionIn(BaseModel):
-    date: date
+    date: BoundedDate
     kind: Literal["cancel", "move"]
     new_start: time | None = None
     new_end: time | None = None

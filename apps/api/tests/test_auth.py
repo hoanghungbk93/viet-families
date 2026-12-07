@@ -127,13 +127,34 @@ async def test_resend_same_reply_and_send_limit(client, session):
     assert await _outbox_recipients(session) == ["an@mail.com"] * 3
 
 
-async def test_otp_global_lock(client):
+async def test_otp_ip_lock_blocks_only_that_ip():
+    async with client_at("1.1.1.1") as a, client_at("2.2.2.2") as b:
+        await _register(a)
+        code = await latest_code("an@mail.com")
+        wrong = "000000" if code != "000000" else "111111"
+        r = await a.post(f"{API}/email/verify", json={"email": "an@mail.com", "code": wrong})
+        assert r.status_code == 400
+        assert int(await redis_client.get(otp.ip_fail_key("1.1.1.1"))) == 1  # mỗi lần đoán sai tính cho IP đó
+        await redis_client.set(otp.ip_fail_key("1.1.1.1"), otp.IP_FAIL_LIMIT, ex=3600)
+        r = await a.post(f"{API}/email/verify", json={"email": "an@mail.com", "code": code})
+        assert r.status_code == 429
+        assert r.json()["error"]["code"] == "otp_locked"
+        r = await b.post(f"{API}/email/verify", json={"email": "an@mail.com", "code": code})  # IP khác không bị chặn
+        assert r.status_code == 204, r.text
+
+
+async def test_otp_global_crossing_only_logs(client, caplog):
     await _register(client)
     code = await latest_code("an@mail.com")
-    await redis_client.set(otp.GLOBAL_FAIL_KEY, otp.GLOBAL_FAIL_LIMIT, ex=3600)
-    r = await client.post(f"{API}/email/verify", json={"email": "an@mail.com", "code": code})
-    assert r.status_code == 429
-    assert r.json()["error"]["code"] == "otp_locked"
+    wrong = "000000" if code != "000000" else "111111"
+    await redis_client.set(otp.GLOBAL_FAIL_KEY, otp.GLOBAL_WARN_LIMIT - 1, ex=3600)
+    with caplog.at_level("WARNING", logger="app.otp"):
+        r = await client.post(f"{API}/email/verify", json={"email": "an@mail.com", "code": wrong})
+    assert r.status_code == 400
+    assert any(rec.levelname == "WARNING" and str(otp.GLOBAL_WARN_LIMIT) in rec.getMessage() for rec in caplog.records)
+    await redis_client.set(otp.GLOBAL_FAIL_KEY, otp.GLOBAL_WARN_LIMIT * 10, ex=3600)
+    r = await client.post(f"{API}/email/verify", json={"email": "an@mail.com", "code": code})  # không chặn toàn hệ thống
+    assert r.status_code == 204, r.text
 
 
 async def test_login_wrong_and_unknown_same_error(client, session):

@@ -175,3 +175,29 @@ async def test_occurrences_range_limit_422(client, session):
     for q in ("from=2026-12-01&to=2027-02-01", "from=2026-12-10&to=2026-12-09", "from=x&to=2026-12-09", "to=2026-12-09"):
         r = await client.get(f"/api/v1/occurrences?{q}", headers=h)
         assert r.status_code == 422, q
+
+
+async def test_dates_bounded_to_supported_years(client, session):
+    _, h = await home(client, session)
+    pid = (await add(client, h, "Bé Na"))["id"]
+    for bad in ({"valid_from": "1899-12-25"}, {"valid_from": "2201-01-05"}, {"valid_to": "9999-12-31"}):
+        assert (await client.post(URL, json=body(pid, **bad), headers=h)).status_code == 422, bad
+    s = await mk(client, h, pid, valid_from="2026-09-07")
+    assert (await client.patch(f"{URL}/{s['id']}", json={"valid_to": "9999-12-31"}, headers=im(h, 1))).status_code == 422
+    r = await client.post(f"{URL}/{s['id']}/exceptions", json={"date": "2201-01-06", "kind": "cancel"}, headers=h)
+    assert r.status_code == 422
+    for q in ("from=9999-12-25&to=9999-12-31", "from=0001-01-01&to=0001-01-31", "from=2200-12-01&to=2201-01-31"):
+        assert (await client.get(f"/api/v1/occurrences?{q}", headers=h)).status_code == 422, q
+    assert (await client.get("/api/v1/occurrences?from=2200-12-01&to=2200-12-31", headers=h)).status_code == 200
+
+
+async def test_exception_audit_keeps_id_not_date(client, session):
+    from app.models import AuditLog
+
+    _, h = await home(client, session)
+    pid = (await add(client, h, "Bé Na"))["id"]
+    s = await mk(client, h, pid, valid_from="2026-09-07")
+    e = await client.post(f"{URL}/{s['id']}/exceptions", json={"date": "2026-09-14", "kind": "cancel"}, headers=h)
+    assert e.status_code == 201
+    row = (await session.execute(select(AuditLog).where(AuditLog.action == "schedule_exception.create"))).scalar_one()
+    assert row.data == {"exception_id": e.json()["id"]}

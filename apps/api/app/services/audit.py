@@ -11,5 +11,6 @@ def record_audit(
     target_id: int | None,
     data: dict,
 ) -> None:
-    """Chỉ session.add; caller commit cùng transaction với hành động được ghi."""
+    """Chỉ session.add; caller commit cùng transaction với hành động được ghi.
+    `data` chỉ chứa id, tên trường, mã lý do; không chứa nội dung người dùng nhập (tên Nhà, số tiền, ngày...)."""
     session.add(AuditLog(actor_id=actor_id, action=action, target_type=target_type, target_id=target_id, data=data))

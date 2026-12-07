@@ -211,7 +211,7 @@ async def create_expense(
         if row is None:  # không thể xảy ra (dòng không bị xoá cứng)
             raise AppError("internal_error", "Lỗi hệ thống", 500)
         return _replay(row, digest, response)
-    record_audit(session, uid, "expense.create", "expense", new_id, {"group_id": gid, "amount_vnd": body.amount_vnd})
+    record_audit(session, uid, "expense.create", "expense", new_id, {"group_id": gid})
     await session.commit()
     return (await session.execute(select(Expense).where(Expense.id == new_id))).scalar_one()
 

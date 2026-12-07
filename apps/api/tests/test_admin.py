@@ -314,3 +314,44 @@ async def test_admin_audit_hides_family_data(client, session):
     assert "amount_vnd" not in text_ and "Nhà Bí Mật" not in text_ and "group_id" not in text_
     actions = [i["action"] for i in r.json()["items"]]
     assert actions == ["user_deactivated"]
+
+
+async def _key_share_nowait(s, user_id: int) -> str | None:
+    """Thử lấy khoá KEY SHARE (khoá mà kiểm khoá ngoại lấy) không chờ; trả sqlstate nếu bị chặn."""
+    from sqlalchemy.exc import DBAPIError
+
+    try:
+        await s.execute(text("SELECT 1 FROM users WHERE id = :id FOR KEY SHARE NOWAIT"), {"id": user_id})
+        return None
+    except DBAPIError as exc:
+        return exc.orig.sqlstate
+    finally:
+        await s.rollback()
+
+
+async def test_user_row_locks_do_not_block_fk_checks_except_deleted_row(session):
+    """Khoá dòng user là FOR NO KEY UPDATE (INSERT/UPDATE có khoá ngoại tới user vẫn chạy, không deadlock với
+    xoá tài khoản); riêng dòng sắp bị DELETE thì FOR UPDATE."""
+    from app.api.auth import _lock_user
+    from app.core.db import SessionLocal
+    from app.services import households
+    from app.services.admin import lock_admin_set
+
+    admin = await make_user(session, role="admin")
+    target = await make_user(session)
+    other = await make_user(session)
+    async with SessionLocal() as a, SessionLocal() as b:
+        await lock_admin_set(a, target.id, deleting=target.id)
+        assert await _key_share_nowait(b, admin.id) is None
+        assert await _key_share_nowait(b, target.id) == "55P03"  # lock_not_available
+        await a.rollback()
+        await lock_admin_set(a, other.id)
+        assert await _key_share_nowait(b, admin.id) is None
+        assert await _key_share_nowait(b, other.id) is None
+        await a.rollback()
+        await _lock_user(a, other.id)
+        assert await _key_share_nowait(b, other.id) is None
+        await a.rollback()
+        await households._lock_users(a, [other.id])
+        assert await _key_share_nowait(b, other.id) is None
+        await a.rollback()

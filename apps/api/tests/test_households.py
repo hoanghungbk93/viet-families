@@ -233,3 +233,44 @@ async def test_leave_vs_join_race_does_not_orphan_member(client, session, monkey
     else:
         assert (rl.status_code, rj.status_code) == (204, 400)
         assert (await session.execute(select(func.count()).select_from(Membership))).scalar_one() == 0
+
+
+async def test_audit_keeps_no_household_name(client, session):
+    _, h = await authed(client, session)
+    gid = (await create(client, h, "Nhà Bí Mật")).json()["id"]
+    assert (await client.patch("/api/v1/households/me", json={"name": "Tên Mới Bí Mật"}, headers=h)).status_code == 200
+    assert (await client.delete("/api/v1/households/me", headers=h)).status_code == 204
+    rows = (await session.execute(select(AuditLog).where(AuditLog.target_type == "group").order_by(AuditLog.id))).scalars().all()
+    assert [r.action for r in rows] == ["household.create", "household.delete"]
+    assert all(r.target_id == gid for r in rows)
+    assert rows[1].data == {"reason": "owner_deleted"}
+    for r in rows:
+        assert "name" not in r.data and "Bí Mật" not in str(r.data)
+
+
+async def test_household_out_404_when_group_or_membership_vanished(client, session):
+    """Nhà bị xoá / người gọi bị mời ra song song giữa lúc ghi và lúc đọc lại: 404, không 500."""
+    import pytest
+
+    from app.api.households import _household_out
+    from app.core.errors import AppError
+
+    user, h = await authed(client, session)
+    other, h2 = await authed(client, session)
+    gid = (await create(client, h)).json()["id"]
+    for group_id, uid in ((gid + 999, user.id), (gid, other.id)):
+        with pytest.raises(AppError) as e:
+            await _household_out(session, group_id, uid)
+        assert (e.value.code, e.value.status) == ("no_household", 404)
+
+
+async def test_join_requires_verified_email(client, session):
+    _, ho = await authed(client, session)
+    await create(client, ho)
+    code = await invite(client, ho)
+    _, hu = await authed(client, session, verified=False)
+    r = await join(client, hu, code)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "email_not_verified"
+    _, hv = await authed(client, session)
+    assert (await join(client, hv, code)).status_code == 200  # mã không bị tiêu bởi lần bị từ chối

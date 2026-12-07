@@ -120,6 +120,18 @@ async def test_opt_out_live_activity(session, apns):
     assert await run(NOW) == 1
 
 
+async def test_class_follow_off_for_child_blocks_live_activity(session, apns):
+    """Tắt theo dõi lớp (kind 'class') của một con thì không bật thẻ cho con đó; con khác vẫn bật."""
+    g, a, b, p, s = await setup(session)
+    p2 = await person(session, g, "Bé Bin")
+    await sched(session, g, p2, weekday=1, start_time=time(14, 0), end_time=time(15, 0), title="Văn")
+    session.add(ReminderPref(user_id=a.id, group_id=g.id, kind="class", person_id=p.id, enabled=False))
+    await session.commit()
+    assert await run(NOW) == 1
+    [(_, body)] = bodies(apns)
+    assert body["aps"]["content-state"]["title"] == "Bé Bin · Văn"
+
+
 async def test_inactive_user_gets_no_live_activity(session, apns):
     g, a, b, p, s = await setup(session)
     await session.execute(update(User).where(User.id == a.id).values(is_active=False))

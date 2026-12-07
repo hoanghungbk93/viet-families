@@ -1,7 +1,9 @@
 import asyncio
 import json
+from datetime import timedelta
 from pathlib import Path
 
+from app.core.timeutil import vn_today
 from app.services.lunar import lunar_to_solar
 from tests.test_households import authed, create
 
@@ -276,3 +278,23 @@ async def test_oversize_id_is_422(client, session):
     assert (await client.delete(f"/api/v1/households/me/members/{big}", headers=h)).status_code == 422
     assert (await client.post(f"/api/v1/households/me/members/{big}/transfer-owner", headers=h)).status_code == 422
     assert (await client.get("/api/v1/people/0", headers=h)).status_code == 422
+
+
+async def test_death_solar_date_with_lunar_day_month_keeps_year(client, session):
+    _, h = await home(client, session)
+    solar = lunar_to_solar(10, 4, 2021)
+    r = await client.post(
+        "/api/v1/people",
+        json={"full_name": "A", "is_deceased": True, "death_solar_date": solar.isoformat(), "death_lunar_day": 10, "death_lunar_month": 4},
+        headers=h,
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["death_lunar_year"] == 2021
+
+
+async def test_death_solar_date_in_future_rejected(client, session):
+    _, h = await home(client, session)
+    base = {"full_name": "A", "is_deceased": True}
+    r = await client.post("/api/v1/people", json={**base, "death_solar_date": (vn_today() + timedelta(days=1)).isoformat()}, headers=h)
+    assert r.status_code == 422 and code(r) == "invalid_death_date"
+    assert (await client.post("/api/v1/people", json={**base, "death_solar_date": vn_today().isoformat()}, headers=h)).status_code == 201

@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import logging
 import secrets
 from typing import Literal
 
@@ -18,15 +19,24 @@ TTL_SECONDS = 600
 MAX_ATTEMPTS = 5
 MAX_SENDS = 3
 SENDS_WINDOW_SECONDS = 900
+FAIL_WINDOW_SECONDS = 3600
+# Mỗi IP đoán sai tối đa 30 lần/giờ (mọi email cộng lại) rồi bị chặn riêng IP đó.
+IP_FAIL_LIMIT = 30
+# Bộ đếm toàn hệ thống chỉ để cảnh báo (không chặn ai): vượt 100 lần sai/giờ thì ghi log WARNING.
 GLOBAL_FAIL_KEY = "otp:fail:global"
-GLOBAL_FAIL_LIMIT = 100
-GLOBAL_FAIL_WINDOW_SECONDS = 3600
+GLOBAL_WARN_LIMIT = 100
+
+log = logging.getLogger("app.otp")
 
 _TEMPLATES = {"verify_email": email_templates.verify_email, "reset_password": email_templates.reset_password}
 
 
 def _invalid() -> AppError:
     return AppError("otp_invalid", "Mã không đúng hoặc đã hết hạn", 400)
+
+
+def ip_fail_key(ip: str) -> str:
+    return f"otp:fail:ip:{ip}"
 
 
 def _code_key(email: str, purpose: str) -> str:
@@ -71,19 +81,38 @@ async def request_code(email: str, purpose: Purpose, deliver: bool) -> None:
     await _deliver(email, purpose, code)
 
 
-async def verify_code(email: str, purpose: Purpose, code: str) -> None:
+async def _record_failure(r, ip: str) -> None:
+    ip_key = ip_fail_key(ip)
+    async with r.pipeline(transaction=True) as pipe:
+        _, _, total, _ = await (
+            pipe.incr(ip_key)
+            .expire(ip_key, FAIL_WINDOW_SECONDS, nx=True)
+            .incr(GLOBAL_FAIL_KEY)
+            .expire(GLOBAL_FAIL_KEY, FAIL_WINDOW_SECONDS, nx=True)
+            .execute()
+        )
+    if total == GLOBAL_WARN_LIMIT:  # chỉ ghi một lần khi vượt ngưỡng trong cửa sổ
+        log.warning("OTP: %d lần đoán sai trong một giờ trên toàn hệ thống (có thể đang bị dò mã)", GLOBAL_WARN_LIMIT)
+
+
+async def verify_code(email: str, purpose: Purpose, code: str, ip: str) -> None:
     key = _code_key(email, purpose)
     async with redis_or_503() as r:
-        if int(await r.get(GLOBAL_FAIL_KEY) or 0) >= GLOBAL_FAIL_LIMIT:
-            raise AppError("otp_locked", "Hệ thống tạm khoá xác minh mã, vui lòng thử lại sau", 429)
+        ip_key = ip_fail_key(ip)
+        if int(await r.get(ip_key) or 0) >= IP_FAIL_LIMIT:
+            raise AppError(
+                "otp_locked",
+                "Bạn nhập sai mã quá nhiều lần, vui lòng thử lại sau",
+                429,
+                headers={"Retry-After": str(max(int(await r.ttl(ip_key)), 1))},
+            )
         async with r.pipeline(transaction=True) as pipe:
             stored, attempts = await pipe.hget(key, "hash").hincrby(key, "attempts", 1).execute()
         if stored is None or attempts > MAX_ATTEMPTS:
             await r.delete(key)  # hết hạn (xoá luôn dòng hincrby vừa tạo) hoặc đã thử quá số lần
             raise _invalid()
         if not hmac.compare_digest(stored, _hash(email, purpose, code)):
-            async with r.pipeline(transaction=True) as pipe:
-                await pipe.incr(GLOBAL_FAIL_KEY).expire(GLOBAL_FAIL_KEY, GLOBAL_FAIL_WINDOW_SECONDS, nx=True).execute()
+            await _record_failure(r, ip)
             raise _invalid()
         # Mã dùng một lần: chỉ request nào xoá được key mới thắng (hai request cùng mã chạy song song).
         if await r.delete(key) != 1:

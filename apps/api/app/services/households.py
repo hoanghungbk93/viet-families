@@ -60,7 +60,11 @@ async def _lock_users(session: AsyncSession, user_ids: list[int]) -> None:
     if ordered:
         # populate_existing: đọc lại trạng thái mới nhất sau khi giữ khoá
         await session.execute(
-            select(User).where(User.id.in_(ordered)).order_by(User.id).with_for_update().execution_options(populate_existing=True)
+            select(User)
+            .where(User.id.in_(ordered))
+            .order_by(User.id)
+            .with_for_update(key_share=True)  # NO KEY UPDATE: không chặn kiểm khoá ngoại tới user (xem lock_admin_set)
+            .execution_options(populate_existing=True)
         )
 
 
@@ -104,11 +108,15 @@ def _require_owner(mine: Membership) -> None:
         raise AppError("owner_only", "Chỉ chủ nhà được làm việc này", 403)
 
 
+def _require_verified(user: User, action: str) -> None:
+    if user.email_verified_at is None:
+        raise AppError("email_not_verified", f"Hãy xác minh email trước khi {action}", 403)
+
+
 async def create_household(session: AsyncSession, user: User, name: str) -> Group:
     await _lock_users(session, [user.id])
     await session.refresh(user)
-    if user.email_verified_at is None:
-        raise AppError("email_not_verified", "Hãy xác minh email trước khi tạo Nhà", 403)
+    _require_verified(user, "tạo Nhà")
     if await _group_id_of(session, user.id) is not None:
         raise AppError("already_in_household", "Bạn đã ở trong một Nhà", 409)
     group = Group(kind="household", name=name, created_by=user.id)
@@ -117,7 +125,7 @@ async def create_household(session: AsyncSession, user: User, name: str) -> Grou
     session.add(Membership(group_id=group.id, user_id=user.id, role="owner"))
     for i, (cat, icon) in enumerate(DEFAULT_CATEGORIES):
         session.add(ExpenseCategory(group_id=group.id, name=cat, icon=icon, sort=i))
-    record_audit(session, user.id, "household.create", "group", group.id, {"name": name})
+    record_audit(session, user.id, "household.create", "group", group.id, {})
     await session.commit()
     return group
 
@@ -174,6 +182,7 @@ async def _load_invite_locked(session: AsyncSession, invite_id: int) -> Invite |
 
 async def join_by_code(session: AsyncSession, user: User, code: str) -> Membership:
     await _lock_users(session, [user.id])
+    _require_verified(user, "vào Nhà")  # _lock_users đã đọc lại dòng user (populate_existing)
     if await _group_id_of(session, user.id) is not None:
         raise AppError("already_in_household", "Bạn đã ở trong một Nhà", 409)
     code_hash = hash_invite_code(code)
@@ -208,7 +217,7 @@ async def leave(session: AsyncSession, user: User, confirm_delete: bool) -> None
     if not others:
         if not confirm_delete:
             raise AppError("last_member", "Bạn là người cuối cùng, rời đi sẽ xoá toàn bộ dữ liệu của Nhà", 409)
-        record_audit(session, user.id, "household.delete", "group", group.id, {"name": group.name, "reason": "last_member_left"})
+        record_audit(session, user.id, "household.delete", "group", group.id, {"reason": "last_member_left"})
         await session.execute(delete(Group).where(Group.id == group.id))
     else:
         if mine.role == "owner" and not any(m.role == "owner" for m in others):
@@ -220,7 +229,7 @@ async def leave(session: AsyncSession, user: User, confirm_delete: bool) -> None
 async def delete_household(session: AsyncSession, user: User) -> None:
     group, _, mine = await _scope(session, user.id)
     _require_owner(mine)
-    record_audit(session, user.id, "household.delete", "group", group.id, {"name": group.name, "reason": "owner_deleted"})
+    record_audit(session, user.id, "household.delete", "group", group.id, {"reason": "owner_deleted"})
     await session.execute(delete(Group).where(Group.id == group.id))
     await session.commit()
 
@@ -256,11 +265,11 @@ async def remove_member(session: AsyncSession, owner_m: Membership, user_id: int
 async def delete_account(session: AsyncSession, user: User) -> None:
     """Xoá tài khoản theo spec 6.5. Khoá user trước (cũng chặn token song song), rồi đi đúng đường khoá
     của `_scope`. Kiểm quy tắc chủ nhà TRƯỚC khi xoá user (xoá user kéo theo xoá membership)."""
-    from app.api.auth import _lock_user, revoke_all_refresh  # tránh import vòng ở đầu file
+    from app.api.auth import revoke_all_refresh  # tránh import vòng ở đầu file
 
     # Luôn khoá cùng mọi admin hoạt động (một thứ tự khoá duy nhất) và xét vai trò THEO DÒNG ĐÃ KHOÁ,
     # không theo `user.role` có thể đã cũ: admin mới được nâng/hạ quyền song song vẫn được xử lý đúng.
-    rows, active_admins = await lock_admin_set(session, user.id)
+    rows, active_admins = await lock_admin_set(session, deleting=user.id)
     locked = rows.get(user.id)
     if locked is None:  # bấm xoá hai lần: request kia đã xoá xong
         raise AppError("invalid_token", "Token không hợp lệ", 401)
@@ -275,7 +284,7 @@ async def delete_account(session: AsyncSession, user: User) -> None:
     if group is not None:
         others = [m for m in members if m.user_id != user.id]
         if not others:
-            record_audit(session, None, "household.delete", "group", group.id, {"name": group.name, "reason": "last_member_deleted_account"})
+            record_audit(session, None, "household.delete", "group", group.id, {"reason": "last_member_deleted_account"})
             await session.execute(delete(Group).where(Group.id == group.id))
         elif mine.role == "owner" and not any(m.role == "owner" for m in others):
             raise AppError("must_transfer_owner", "Hãy chuyển quyền chủ nhà cho người khác trước khi xoá tài khoản", 409)

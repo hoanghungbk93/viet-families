@@ -1,4 +1,4 @@
-from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import delete, select, update
@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import DbId, current_membership, current_user, if_match
 from app.core.db import get_session
 from app.core.errors import AppError
+from app.core.timeutil import BoundedDate
 from app.models import Membership, Person, Schedule, ScheduleException, User
 from app.models.base import utcnow
 from app.schemas.schedules import (
@@ -191,7 +192,7 @@ async def create_exception(
     except IntegrityError:
         await session.rollback()
         raise AppError("exception_exists", "Ngày này đã có ngày nghỉ hoặc học bù", 409) from None
-    record_audit(session, user.id, "schedule_exception.create", "schedule", s.id, {"date": body.date.isoformat()})
+    record_audit(session, user.id, "schedule_exception.create", "schedule", s.id, {"exception_id": e.id})
     await session.commit()
     return e
 
@@ -221,8 +222,8 @@ async def delete_exception(
 
 @router.get("/occurrences", response_model=list[OccurrenceOut])
 async def list_occurrences(
-    from_: date = Query(alias="from"),
-    to: date = Query(),
+    from_: Annotated[BoundedDate, Query(alias="from")],
+    to: Annotated[BoundedDate, Query()],
     person_id: int | None = Query(None, ge=1, le=2**63 - 1),
     m: Membership = Depends(current_membership),
     session: AsyncSession = Depends(get_session),

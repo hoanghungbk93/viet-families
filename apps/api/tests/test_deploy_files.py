@@ -41,7 +41,7 @@ def test_public_pages_state_required_facts() -> None:
         assert 'lang="vi"' in html
         assert "<script" not in html and "http://" not in html and "https://" not in html
     privacy = (DEPLOY / "public" / "privacy.html").read_text()
-    for needle in ("Email", "Tên hiển thị", "Dữ liệu Nhà", "Token thiết bị", "Không có quảng cáo", "14 ngày", "Thành viên đã rời"):
+    for needle in ("Email", "Tên hiển thị", "Dữ liệu Nhà", "Token thiết bị", "Không có quảng cáo", "14 ngày", "Thành viên đã rời", "Nhật ký thao tác", "12 tháng"):
         assert needle in privacy
 
 
@@ -55,7 +55,8 @@ def test_backup_reads_env_file_safely(tmp_path: Path) -> None:
     marker = tmp_path / "pwned"
     envfile = tmp_path / "backup.env"
     envfile.write_text(f"AGE_RECIPIENT=age1abc\nEVIL=$(touch {marker})\nBACKUP_REMOTE=a&b <c>\n")
-    result = run_backup(BACKUP_ENV=str(envfile), PATH="/usr/bin:/bin")
+    # BACKUP_DIR tạm và PG_DUMP_CMD=false: dù máy có age/rclone, test không bao giờ chạy sao lưu thật.
+    result = run_backup(BACKUP_ENV=str(envfile), PATH="/usr/bin:/bin", BACKUP_DIR=str(tmp_path / "bk"), PG_DUMP_CMD="false")
     assert not marker.exists()
     assert "thiếu biến" not in result.stderr  # đã đọc được cả hai khoá từ file
 

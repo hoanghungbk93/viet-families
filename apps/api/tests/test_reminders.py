@@ -328,22 +328,47 @@ async def test_run_once_isolates_failing_job(monkeypatch, caplog):
 
     monkeypatch.setattr(worker, "send_due_emails", boom)
     out = await run_once(SUN_2315, push=FakePushProvider())
-    assert out == {"emails": None, "reminders": 0, "live_activities": 0}
+    assert out == {"emails": None, "reminders": 0, "live_activities": 0, "purge": 0}
     assert any('"job": "send_due_emails"' in r.getMessage() and '"ok": false' in r.getMessage() for r in caplog.records)
 
 
-async def test_main_smoke(monkeypatch):
+async def test_main_drains_emails_while_slow_jobs_run(monkeypatch):
+    """Email chạy nhịp ngắn riêng: vẫn gửi được trong lúc vòng nhắc/Live Activity đang chạy dở."""
     import app.worker as worker
 
-    calls = []
+    emails, jobs = [], []
+    three_email_ticks = asyncio.Event()
 
-    async def fake_once(*a, **k):
-        calls.append(1)
+    async def fake_emails(*a, **k):
+        emails.append(1)
+        if len(emails) == 3:
+            three_email_ticks.set()
+        return 0
+
+    async def slow_jobs(*a, **k):
+        jobs.append(1)
+        await three_email_ticks.wait()  # chạy tuần tự (email chờ vòng chậm) thì kẹt ở đây
         return {}
 
-    monkeypatch.setattr(worker, "run_once", fake_once)
-    await worker.main(max_loops=2, interval=0)
-    assert len(calls) == 2
+    monkeypatch.setattr(worker, "run_emails", fake_emails)
+    monkeypatch.setattr(worker, "run_jobs", slow_jobs)
+    await asyncio.wait_for(worker.main(max_loops=3, interval=0, email_interval=0), timeout=5)
+    assert len(emails) == 3 and len(jobs) == 3
+    assert worker.EMAIL_INTERVAL_SECONDS == 5 and worker.INTERVAL_SECONDS == 60
+
+
+def test_worker_entry_configures_logging(monkeypatch):
+    import app.worker as worker
+
+    seen = []
+
+    async def fake_main(*a, **k):
+        seen.append("main")
+
+    monkeypatch.setattr(worker, "configure_logging", lambda env: seen.append(env))
+    monkeypatch.setattr(worker, "main", fake_main)
+    worker.run()
+    assert seen == [worker.settings.env, "main"]
 
 
 async def test_inactive_user_gets_no_reminder(session):

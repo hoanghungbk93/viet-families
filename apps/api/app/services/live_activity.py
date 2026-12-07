@@ -1,7 +1,7 @@
 """Live Activity buổi học qua APNs.
 
 - Bật thẻ (push-to-start): buổi học bắt đầu trong vòng 60 phút tới, giờ VN 06:00-22:00, cho người theo dõi con
-  đó (tuỳ chọn `live_activity`, mặc định bật) có token 'start'.
+  đó (cả tuỳ chọn `class` lẫn `live_activity` của con đó đều bật; mặc định bật) có token 'start'.
 - Tắt thẻ: hết tiết thì gửi event "end" bằng token 'update' của thẻ rồi xoá token.
 
 Chống gửi đôi giữa các worker: mỗi (token, thẻ) được "giành" bằng một UPDATE có điều kiện (ghi `sent[key]`) và
@@ -171,7 +171,7 @@ async def _start_cards(session: AsyncSession, http: httpx.AsyncClient, now: date
     ]
     if not occs:
         return 0
-    members, prefs = await active_members_and_prefs(session, {g for _, g in occs}, ("live_activity",))
+    members, prefs = await active_members_and_prefs(session, {g for _, g in occs}, ("class", "live_activity"))
     users_in = defaultdict(list)
     for g, u in members:
         users_in[g].append(u)
@@ -189,7 +189,8 @@ async def _start_cards(session: AsyncSession, http: httpx.AsyncClient, now: date
     for occ, group_id in occs:
         key = activity_key(occ)
         for u in users_in[group_id]:
-            if not pref_enabled(prefs, u, "live_activity", occ.person_id):
+            # Tắt theo dõi lớp của con đó (kind 'class') cũng tắt thẻ Live Activity của con đó.
+            if not (pref_enabled(prefs, u, "class", occ.person_id) and pref_enabled(prefs, u, "live_activity", occ.person_id)):
                 continue
             for token_id, token, sent in tokens[u]:
                 if key in sent or not await _claim(session, token_id, key, now):

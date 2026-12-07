@@ -8,12 +8,12 @@ from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from app.core.errors import AppError
+from app.core.timeutil import DATE_YEAR_MAX, DATE_YEAR_MIN, BoundedDate
 from app.models.expenses import MAX_AMOUNT_VND
 
 Amount = StrictInt  # StrictInt: không nhận chuỗi, số thập phân hay bool
 _MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-YEAR_MIN, YEAR_MAX = 1900, 2200
 
 
 def _name(v: str | None) -> str:
@@ -56,7 +56,7 @@ class CategoryOut(BaseModel):
 class ExpenseIn(BaseModel):
     amount_vnd: Amount = Field(gt=0, le=MAX_AMOUNT_VND)
     category_id: int = Field(ge=1, le=2**63 - 1)
-    spent_on: date
+    spent_on: BoundedDate
     paid_by_user_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     note: str | None = Field(default=None, max_length=500)
 
@@ -69,7 +69,7 @@ class ExpenseIn(BaseModel):
 class ExpensePatch(BaseModel):
     amount_vnd: Amount | None = Field(default=None, gt=0, le=MAX_AMOUNT_VND)
     category_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
-    spent_on: date | None = None
+    spent_on: BoundedDate | None = None
     paid_by_user_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     note: str | None = Field(default=None, max_length=500)
 
@@ -137,7 +137,7 @@ def check_idempotency_key(raw: str | None) -> str:
 def month_range(month: str) -> tuple[date, date]:
     """'YYYY-MM' -> [đầu tháng, đầu tháng sau). Sai định dạng -> 422."""
     m = _MONTH_RE.fullmatch(month)
-    if not m or not YEAR_MIN <= int(m[1]) <= YEAR_MAX:
+    if not m or not DATE_YEAR_MIN <= int(m[1]) <= DATE_YEAR_MAX:
         raise AppError("validation_error", "month phải có dạng YYYY-MM", 422)
     y, mo = int(m[1]), int(m[2])
     return date(y, mo, 1), date(y + (mo == 12), mo % 12 + 1, 1)

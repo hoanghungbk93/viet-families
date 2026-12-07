@@ -71,7 +71,6 @@ async def test_models_and_helpers_against_postgres(session):
 
     from app.models import AuditLog, User
     from app.services.audit import record_audit
-    from app.services.row_lock import lock_rows
 
     u = User(email="an@mail.com", password_hash=DUMMY_HASH, display_name="An")
     session.add(u)
@@ -84,7 +83,6 @@ async def test_models_and_helpers_against_postgres(session):
     await session.rollback()
 
     record_audit(session, uid, "login", "user", uid, {"ip": "1.2.3.4"})
-    await lock_rows(session, User, [uid, uid])
     await session.commit()
     row = (await session.execute(select(AuditLog))).scalar_one()
     assert row.data == {"ip": "1.2.3.4"} and row.actor_id == uid

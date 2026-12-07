@@ -340,3 +340,24 @@ async def test_requires_household_and_auth(client, session):
     h = {"Authorization": f"Bearer {tok.access_token}"}
     assert (await client.get(f"{API}/expenses", headers=h)).status_code == 404
     assert (await client.get(f"{API}/expense-categories", headers=h)).status_code == 404
+
+
+async def test_spent_on_bounded_to_supported_years(client, session):
+    _, h, cat = await home(client, session)
+    for i, bad in enumerate(("1899-12-31", "2201-01-01", "9999-12-31")):
+        assert (await spend(client, h, cat, f"k{i}", spent_on=bad)).status_code == 422, bad
+    r = await spend(client, h, cat, "ok")
+    assert r.status_code == 201
+    e = r.json()
+    assert (await client.patch(f"{API}/expenses/{e['id']}", json={"spent_on": "0001-01-01"}, headers=im(h, 1))).status_code == 422
+
+
+async def test_audit_keeps_ids_not_amounts(client, session):
+    from app.models import AuditLog
+
+    _, h, cat = await home(client, session)
+    r = await spend(client, h, cat, "a1", amount=123_456)
+    assert r.status_code == 201
+    row = (await session.execute(select(AuditLog).where(AuditLog.action == "expense.create"))).scalar_one()
+    assert row.target_id == r.json()["id"]
+    assert "amount_vnd" not in row.data and "123456" not in str(row.data)

@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.errors import AppError
+from app.core.timeutil import vn_today
 from app.services.lunar import month_length, solar_to_lunar
 
 Gender = Literal["male", "female", "other"]
@@ -122,12 +123,16 @@ def validate_death(f: dict) -> dict:
     if solar is not None:
         if not YEAR_MIN <= solar.year <= YEAR_MAX:
             raise _invalid("Ngày mất dương nằm ngoài khoảng hỗ trợ")
+        if solar > vn_today():
+            raise _invalid("Ngày mất dương không được sau hôm nay")
         try:
             derived = solar_to_lunar(solar)
         except (ValueError, IndexError, StopIteration):
             raise _invalid("Không đổi được ngày mất dương sang âm") from None
         if day is None and month is None:
             day, month, year, leap = derived.day, derived.month, derived.year, derived.is_leap
+        elif year is None:
+            year = derived.year  # có ngày dương thì năm âm suy ra được, không để mất
     if (day is None) != (month is None):
         raise _invalid("Ngày mất âm cần có cả ngày và tháng")
     if day is not None and year is not None:

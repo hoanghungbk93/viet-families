@@ -76,7 +76,7 @@ async def test_change_password_revokes_others_returns_new_pair(client, session):
 async def test_change_password_wrong_old_and_weak_new(client, session):
     user, h = await authed(client, session)
     r = await client.post(f"{API}/me/password", json={"old_password": "sai-mat-khau-1", "new_password": NEW_PASSWORD}, headers=h)
-    assert r.status_code == 401 and code(r) == "invalid_credentials"
+    assert r.status_code == 403 and code(r) == "wrong_password"  # không phải 401: app sẽ refresh rồi gửi lại
     r = await client.post(f"{API}/me/password", json={"old_password": DEFAULT_PASSWORD, "new_password": "123"}, headers=h)
     assert r.status_code == 422 and code(r) == "weak_password"
     await login(client, user.email)  # mật khẩu không đổi
@@ -100,14 +100,14 @@ async def test_change_password_race_with_reset_keeps_reset_hash(client, session,
     monkeypatch.setattr(security, "hash_password_async", slow_hash)
     r = await client.post(f"{API}/me/password", json={"old_password": DEFAULT_PASSWORD, "new_password": NEW_PASSWORD}, headers=h)
     monkeypatch.undo()
-    assert r.status_code == 401 and code(r) == "invalid_credentials"
+    assert r.status_code == 403 and code(r) == "wrong_password"  # không phải 401: app sẽ refresh rồi gửi lại
     await login(client, user.email, "mat-khau-reset-3")
 
 
 async def test_delete_requires_password(client, session):
     user, h = await authed(client, session)
     r = await client.request("DELETE", f"{API}/me", json={"password": "sai-mat-khau-1"}, headers=h)
-    assert r.status_code == 401 and code(r) == "invalid_credentials"
+    assert r.status_code == 403 and code(r) == "wrong_password"  # không phải 401: app sẽ refresh rồi gửi lại
     assert await session.get(User, user.id) is not None
     r = await client.request("DELETE", f"{API}/me", json={}, headers=h)
     assert r.status_code == 422

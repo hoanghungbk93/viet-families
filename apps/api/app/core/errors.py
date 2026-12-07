@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 log = logging.getLogger(__name__)
@@ -17,6 +18,9 @@ _HTTP_CODES = {
     409: "conflict",
     429: "rate_limited",
 }
+
+# deadlock_detected, serialization_failure: Postgres huỷ một bên; client thử lại là được.
+_RETRYABLE_SQLSTATES = {"40P01", "40001"}
 
 
 class AppError(Exception):
@@ -51,6 +55,15 @@ def install_error_handlers(app: FastAPI) -> None:
         code = _HTTP_CODES.get(exc.status_code, "http_error")
         return JSONResponse(
             error_body(code, str(exc.detail)), status_code=exc.status_code, headers=getattr(exc, "headers", None)
+        )
+
+    @app.exception_handler(DBAPIError)
+    async def _db_error(_: Request, exc: DBAPIError) -> JSONResponse:
+        if getattr(exc.orig, "sqlstate", None) not in _RETRYABLE_SQLSTATES:
+            raise exc  # lỗi DB khác: để handler chung trả 500 và ghi log
+        log.warning("db conflict, client should retry: %s", exc.orig.sqlstate)
+        return JSONResponse(
+            error_body("busy_retry", "Hệ thống đang bận, vui lòng thử lại"), status_code=409, headers={"Retry-After": "1"}
         )
 
     @app.exception_handler(RequestValidationError)

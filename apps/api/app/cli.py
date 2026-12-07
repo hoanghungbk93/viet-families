@@ -18,7 +18,7 @@ async def create_admin(email: str) -> str:
     """Tạo admin đã xác minh email, hoặc nâng user có sẵn lên admin (chỉ đổi vai trò, giữ mọi thứ khác). Trả thông báo."""
     email = security.normalize_email(email)
     async with SessionLocal() as session:
-        existing = (await session.execute(select(User).where(func.lower(User.email) == email).with_for_update())).scalar_one_or_none()
+        existing = (await session.execute(select(User).where(func.lower(User.email) == email).with_for_update(key_share=True))).scalar_one_or_none()
         if existing is not None:
             existing.role = Role.admin.value
             record_audit(session, None, "user_promoted_admin", "user", existing.id, {"via": "cli"})

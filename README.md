@@ -56,6 +56,8 @@ Mạng: Postgres chỉ publish `127.0.0.1:5432`; Redis không publish cổng nà
 
 `deploy/backup.sh`: `pg_dump -Fc | age -r "$AGE_RECIPIENT"` ra `giadinh-YYYY-MM-DD.dump.age` trong `BACKUP_DIR` (mặc định `/var/backups/giadinh`), giữ 14 bản mới nhất ở máy, `rclone copy` lên `BACKUP_REMOTE` và xoá bản trên kho ngoài quá 14 ngày. Thiếu `AGE_RECIPIENT` hoặc `BACKUP_REMOTE` thì thoát mã khác 0. Khoá giải mã (age identity) giữ ngoài server; server chỉ có khoá công khai. Cấu hình `rclone` (remote) làm trước một lần bằng `rclone config`.
 
+Kho ngoài có lưu phiên bản (vd Backblaze B2, S3 bật versioning): `rclone delete` chỉ ẩn file, bản cũ vẫn còn; phải đặt lifecycle rule trên bucket (vd B2 "Keep only the last version" / xoá bản ẩn sau 1 ngày) thì mới đúng cam kết xoá sau 14 ngày.
+
 Cấu hình: `cp deploy/backup.env.example deploy/backup.env` rồi điền `AGE_RECIPIENT`, `BACKUP_REMOTE` (mỗi dòng `KEY=VALUE`, không nháy). `backup.sh` tự đọc file này bằng bộ đọc an toàn (không `source`, chỉ nhận AGE_RECIPIENT, BACKUP_REMOTE, BACKUP_DIR, KEEP), nên không đụng tới `deploy/.env` của compose.
 
 Cron 02:30 giờ VN. Server đặt múi UTC thì 02:30 VN = 19:30 UTC hôm trước. Crontab cần PATH vì cron không có `/usr/local/bin` (nơi thường đặt age, rclone):
@@ -101,5 +103,6 @@ Mong đợi: `pg_restore --list` liệt kê được các bảng. Chưa chạy: 
 
 - Nhắc nhở (giờ học, giỗ) và lúc bắt đầu Live Activity gửi **tối đa một lần** (at-most-once): một lỗi push tạm thời có thể làm rơi một lần nhắc. Không có gửi lại.
 - APNs bắt buộc HTTP/2 (httpx cài kèm `h2`); proxy hay mạng chặn HTTP/2 sẽ làm Live Activity không gửi được.
-- Email (mã xác minh, quên mật khẩu) đi qua hàng đợi outbox trong DB và do **worker** gửi; worker chết thì không có email. Theo dõi container `worker`.
+- Email (mã xác minh, quên mật khẩu) đi qua hàng đợi outbox trong DB và do **worker** gửi (nhịp 5 giây, chạy song song với vòng nhắc nhở 60 giây); worker chết thì không có email. Theo dõi container `worker`.
+- Worker tự dọn: refresh token hết hạn quá 1 ngày hoặc bị thu hồi quá 30 ngày, `reminder_deliveries` quá 60 ngày, `audit_log` quá 12 tháng.
 - Trang công khai dùng tên tạm "App Gia Đình" và email hỗ trợ giữ chỗ; sửa trong `deploy/public/*.html` trước khi phát hành (spec mục 14).

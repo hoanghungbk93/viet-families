@@ -33,7 +33,9 @@ async def _household_out(session: AsyncSession, group_id: int, my_user_id: int) 
         )
     ).all()
     members = [MemberOut(user_id=r[0], display_name=r[1], role=r[2]) for r in rows]
-    my_role = next(m.role for m in members if m.user_id == my_user_id)
+    my_role = next((m.role for m in members if m.user_id == my_user_id), None)
+    if group is None or my_role is None:  # Nhà bị xoá hoặc người gọi bị mời ra song song
+        raise svc._no_household()
     return HouseholdOut(id=group.id, name=group.name, my_role=my_role, members=members)
 
 

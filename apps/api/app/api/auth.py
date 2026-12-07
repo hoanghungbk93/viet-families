@@ -41,22 +41,24 @@ def _invalid_refresh() -> AppError:
     return AppError("invalid_refresh_token", "Phiên đăng nhập không hợp lệ hoặc đã hết hạn", 401)
 
 
-# Thứ tự khoá duy nhất cho mọi thao tác trên refresh token: dòng `users` (FOR UPDATE) trước, rồi mới
-# tới dòng `refresh_tokens`. Login (lúc cấp token), refresh, logout, đặt lại mật khẩu, thu hồi khi dùng
-# lại (và admin khoá ở Task 13 qua lock_rows(User)) đều đi qua khoá user, nên một UPDATE thu hồi luôn
-# bắt đầu sau khi request song song đã commit token mới, không sót token đó (READ COMMITTED chỉ thấy
-# snapshot lúc câu lệnh bắt đầu).
+# Thứ tự khoá duy nhất cho mọi thao tác trên refresh token: dòng `users` trước, rồi mới tới dòng
+# `refresh_tokens`. Login (lúc cấp token), refresh, logout, đặt lại mật khẩu, thu hồi khi dùng lại, admin
+# khoá tài khoản và xoá tài khoản (qua services/admin.py lock_admin_set) đều đi qua khoá user, nên một
+# UPDATE thu hồi luôn bắt đầu sau khi request song song đã commit token mới, không sót token đó (READ
+# COMMITTED chỉ thấy snapshot lúc câu lệnh bắt đầu).
+# Khoá user là FOR NO KEY UPDATE: vẫn loại trừ nhau, nhưng không chặn kiểm khoá ngoại (KEY SHARE) của
+# request khác; chỉ dòng sắp bị DELETE mới khoá FOR UPDATE (xem lock_admin_set).
 
 
 async def _user_by_email(session: AsyncSession, email: str, lock: bool = False) -> User | None:
     stmt = select(User).where(func.lower(User.email) == email)
     if lock:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update(key_share=True)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def _lock_user(session: AsyncSession, user_id: int) -> User | None:
-    stmt = select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
+    stmt = select(User).where(User.id == user_id).with_for_update(key_share=True).execution_options(populate_existing=True)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
@@ -83,7 +85,7 @@ async def _issue(
 
 async def revoke_all_refresh(session: AsyncSession, user_id: int) -> None:
     """Thu hồi mọi refresh token còn sống của user. Không commit.
-    Caller PHẢI giữ khoá FOR UPDATE trên dòng user trước (xem thứ tự khoá ở đầu file)."""
+    Caller PHẢI giữ khoá trên dòng user trước (xem thứ tự khoá ở đầu file)."""
     await session.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
@@ -92,7 +94,7 @@ async def revoke_all_refresh(session: AsyncSession, user_id: int) -> None:
 
 
 async def _revoke_family(session: AsyncSession, family_id: uuid.UUID) -> None:
-    """Không commit. Caller PHẢI giữ khoá FOR UPDATE trên dòng user của family."""
+    """Không commit. Caller PHẢI giữ khoá trên dòng user của family."""
     await session.execute(
         update(RefreshToken)
         .where(RefreshToken.family_id == family_id, RefreshToken.revoked_at.is_(None))
@@ -123,8 +125,8 @@ async def register(body: RegisterIn, session: AsyncSession = Depends(get_session
 
 
 @router.post("/email/verify", status_code=204)
-async def verify_email(body: VerifyEmailIn, session: AsyncSession = Depends(get_session)) -> Response:
-    await otp.verify_code(body.email, "verify_email", body.code)
+async def verify_email(body: VerifyEmailIn, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
+    await otp.verify_code(body.email, "verify_email", body.code, client_ip(request))
     await session.execute(
         update(User)
         .where(func.lower(User.email) == body.email, User.email_verified_at.is_(None))
@@ -231,9 +233,9 @@ async def forgot_password(body: EmailIn, session: AsyncSession = Depends(get_ses
 
 
 @router.post("/password/reset", status_code=204)
-async def reset_password(body: PasswordResetIn, session: AsyncSession = Depends(get_session)) -> Response:
+async def reset_password(body: PasswordResetIn, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
     security.check_password_policy(body.new_password)  # trước khi tiêu mã, để mật khẩu yếu không làm mất mã
-    await otp.verify_code(body.email, "reset_password", body.code)
+    await otp.verify_code(body.email, "reset_password", body.code, client_ip(request))
     new_hash = await security.hash_password_async(body.new_password)  # bcrypt trước, không giữ khoá lâu
     user = await _user_by_email(session, body.email, lock=True)
     if user is None or not user.is_active:
