@@ -14,6 +14,7 @@ from app.models.base import utcnow
 from app.schemas.admin import (
     AdminUserOut,
     AdminUserPage,
+    AuditOut,
     AuditPage,
     OverviewOut,
     UserStatusIn,
@@ -24,6 +25,10 @@ from app.services.admin import lock_admin_set, require_another_active_admin
 from app.services.audit import record_audit
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+# Nhật ký admin chỉ gồm thao tác quản trị tài khoản; nhật ký hành động trong Nhà (chi tiêu, gia phả...) không lộ ra đây.
+_ADMIN_ACTIONS = ("user_deactivated", "user_activated", "account_deleted", "user_promoted_admin")
+_DATA_WHITELIST = ("reason", "user_id", "via")
 
 _HOUSEHOLDS = select(func.count(Membership.id)).where(Membership.user_id == User.id).correlate(User).scalar_subquery()
 
@@ -86,6 +91,8 @@ async def set_user_status(
         raise AppError("not_found", "Không tìm thấy người dùng", 404)
     if target.is_active != body.is_active:
         if not body.is_active:
+            # Phòng thủ: hiện không tới được (người gọi là admin hoạt động khác đích nên luôn còn >= 2),
+            # giữ lại để luật "luôn còn một admin" không phụ thuộc vào kiểm tra tự khoá ở trên.
             require_another_active_admin(target, active_admins)
             await revoke_all_refresh(session, target.id)
             # Không đẩy thông báo nào tới thiết bị của tài khoản bị khoá.
@@ -112,13 +119,30 @@ async def list_audit(
     _: User = Depends(require_admin),
     session: AsyncSession = Depends(get_session),
 ):
-    stmt = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit + 1)
+    stmt = (
+        select(AuditLog)
+        .where(AuditLog.target_type == "user", AuditLog.action.in_(_ADMIN_ACTIONS))
+        .order_by(AuditLog.id.desc())
+        .limit(limit + 1)
+    )
     if cursor is not None:
         stmt = stmt.where(AuditLog.id < decode_cursor(cursor))
     rows = list((await session.execute(stmt)).scalars())
     more = len(rows) > limit
     rows = rows[:limit]
-    return AuditPage(items=rows, next_cursor=encode_cursor(rows[-1].id) if more else None)
+    items = [
+        AuditOut(
+            id=r.id,
+            actor_id=r.actor_id,
+            action=r.action,
+            target_type=r.target_type,
+            target_id=r.target_id,
+            data={k: v for k, v in r.data.items() if k in _DATA_WHITELIST},
+            at=r.at,
+        )
+        for r in rows
+    ]
+    return AuditPage(items=items, next_cursor=encode_cursor(rows[-1].id) if more else None)
 
 
 @router.get("/overview", response_model=OverviewOut)

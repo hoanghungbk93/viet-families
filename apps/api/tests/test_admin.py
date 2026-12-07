@@ -87,17 +87,12 @@ async def test_unknown_user_404(client, session):
     assert (await patch(client, h, 999_999, False)).status_code == 404
 
 
-async def test_cannot_deactivate_last_admin(client, session):
-    """B inactive-ed admin A cannot... : A khoá B được khi A còn hoạt động; ca "B là admin hoạt động cuối ngoài A"
-    chỉ xảy ra khi A tự không còn hoạt động, nên kiểm trực tiếp bằng dịch vụ ở test dưới."""
+async def test_admin_self_deactivation_blocked(client, session):
+    """Nhánh last_admin của PATCH hiện không tới được qua HTTP (người gọi luôn là admin hoạt động khác đích);
+    đoạn tự khoá bị chặn bằng cannot_modify_self. last_admin được phủ ở test_last_admin_cannot_delete_account,
+    test_last_admin_rule_direct và test hai admin khoá nhau song song."""
     a, ha = await admin_h(client, session)
-    b = await make_user(session, role="admin")
-    assert (await patch(client, ha, b.id, False)).status_code == 200
-    # một admin hoạt động duy nhất không thể bị khoá bởi ai khác: người thao tác cũng phải là admin hoạt động
-    c = await make_user(session, role="admin")
-    hc = {"Authorization": f"Bearer {(await login(client, c.email)).access_token}"}
-    assert (await patch(client, hc, a.id, False)).status_code == 200  # C và A đều hoạt động
-    r = await patch(client, hc, c.id, False)
+    r = await patch(client, ha, a.id, False)
     assert r.status_code == 409 and code(r) == "cannot_modify_self"
 
 
@@ -271,6 +266,8 @@ async def test_cli_create_and_promote(session, monkeypatch):
     monkeypatch.setattr("app.cli.getpass.getpass", lambda prompt="": next(answers))
     msg = await create_admin("  Boss@Mail.com ")
     assert "boss@mail.com" in msg and "mat-khau" not in msg
+    audits = (await session.execute(select(AuditLog).where(AuditLog.action == "user_promoted_admin"))).scalars().all()
+    assert [(x.actor_id, x.data) for x in audits] == [(None, {"via": "cli"})]
     u = (await session.execute(select(User).where(User.email == "boss@mail.com"))).scalar_one()
     assert u.role == "admin" and u.email_verified_at is not None and u.is_active
     assert security.verify_password("mat-khau-cli-du-dai-9", u.password_hash)
@@ -280,7 +277,13 @@ async def test_cli_create_and_promote(session, monkeypatch):
     await create_admin(pemail.upper())
     session.expire_all()
     p = await session.get(User, pid)
-    assert p.role == "admin" and p.email_verified_at is not None and p.password_hash == pw_hash
+    assert p.role == "admin" and p.email_verified_at is None and p.password_hash == pw_hash
+    # tài khoản đang khoá: nâng quyền nhưng KHÔNG mở khoá, có cảnh báo
+    await session.execute(text("UPDATE users SET is_active=false WHERE id=:i"), {"i": pid})
+    await session.commit()
+    msg = await create_admin(pemail)
+    session.expire_all()
+    assert "khoá" in msg and (await session.get(User, pid)).is_active is False
 
 
 async def test_cli_rejects_mismatch_and_weak(session, monkeypatch):
@@ -293,3 +296,21 @@ async def test_cli_rejects_mismatch_and_weak(session, monkeypatch):
             await create_admin("new@mail.com")
         assert e.value.code == expected
     assert (await session.execute(select(func.count()).select_from(User))).scalar_one() == 0
+
+
+async def test_admin_audit_hides_family_data(client, session):
+    _, h = await admin_h(client, session)
+    _, h2 = await authed(client, session)
+    assert (await create(client, h2, name="Nhà Bí Mật")).status_code == 201
+    cats = (await client.get(f"{API}/expense-categories", headers=h2)).json()
+    body = {"amount_vnd": 123_456, "category_id": cats[0]["id"], "spent_on": "2026-12-05"}
+    assert (await client.post(f"{API}/expenses", json=body, headers={**h2, "Idempotency-Key": "k-audit-1"})).status_code == 201
+    assert (await session.execute(select(func.count()).select_from(AuditLog))).scalar_one() >= 2
+    victim = await make_user(session)
+    await patch(client, h, victim.id, False)
+    r = await client.get(f"{API}/admin/audit?limit=100", headers=h)
+    assert r.status_code == 200
+    text_ = r.text
+    assert "amount_vnd" not in text_ and "Nhà Bí Mật" not in text_ and "group_id" not in text_
+    actions = [i["action"] for i in r.json()["items"]]
+    assert actions == ["user_deactivated"]

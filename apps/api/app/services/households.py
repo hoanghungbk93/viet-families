@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import AppError
-from app.models import ExpenseCategory, Group, Invite, Membership, Role, User
+from app.models import ExpenseCategory, Group, Invite, Membership, User
 from app.models.base import utcnow
 from app.services.admin import lock_admin_set, require_another_active_admin
 from app.services.audit import record_audit
@@ -258,12 +258,10 @@ async def delete_account(session: AsyncSession, user: User) -> None:
     của `_scope`. Kiểm quy tắc chủ nhà TRƯỚC khi xoá user (xoá user kéo theo xoá membership)."""
     from app.api.auth import _lock_user, revoke_all_refresh  # tránh import vòng ở đầu file
 
-    if user.role == Role.admin.value:
-        # Admin: khoá cùng mọi admin hoạt động (một thứ tự khoá duy nhất) để không xoá nốt admin cuối.
-        rows, active_admins = await lock_admin_set(session, user.id)
-        locked = rows.get(user.id)
-    else:
-        locked, active_admins = await _lock_user(session, user.id), 0
+    # Luôn khoá cùng mọi admin hoạt động (một thứ tự khoá duy nhất) và xét vai trò THEO DÒNG ĐÃ KHOÁ,
+    # không theo `user.role` có thể đã cũ: admin mới được nâng/hạ quyền song song vẫn được xử lý đúng.
+    rows, active_admins = await lock_admin_set(session, user.id)
+    locked = rows.get(user.id)
     if locked is None:  # bấm xoá hai lần: request kia đã xoá xong
         raise AppError("invalid_token", "Token không hợp lệ", 401)
     require_another_active_admin(locked, active_admins)
