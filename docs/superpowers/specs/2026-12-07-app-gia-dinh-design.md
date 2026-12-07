@@ -3,6 +3,8 @@
 - Ngày: 2026-12-07
 - Tên app: chưa đặt (tên tạm thư mục: `GiaDinh`)
 - Người quyết định: anh Hùng. Các mục ghi **[Claude chọn]** là đề xuất của Claude, anh có thể đổi.
+- Trạng thái: **anh đã duyệt 07/12/2026**.
+- **Quyền dùng code PinStation/HRApp chưa xác nhận.** Vì vậy làm theo hướng an toàn: **viết lại theo đúng mẫu thiết kế** của PinStation/HRApp, không chép nguyên file. Anh xác nhận được chép thì chuyển sang chép để tiết kiệm công.
 
 ## 1. Vì sao làm
 
