@@ -14,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, Timestamped, utcnow
@@ -86,3 +87,21 @@ class ReminderDelivery(Base):
     sent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=text("now()"), nullable=False
     )
+
+
+class LiveActivityToken(Base):
+    """Token APNs Live Activity. 'start' = push-to-start của máy (một cái); 'update' = token của từng thẻ đang chạy.
+
+    `sent` (chỉ ở token start): {activity_key: ISO giờ gửi}, dùng để chỉ bật mỗi thẻ một lần.
+    """
+
+    __tablename__ = "live_activity_tokens"
+    __table_args__ = (CheckConstraint("kind IN ('start','update')", name="kind"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    token: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    activity_key: Mapped[str | None] = mapped_column(String(100))
+    sent: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

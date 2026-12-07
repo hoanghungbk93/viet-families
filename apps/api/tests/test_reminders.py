@@ -328,7 +328,7 @@ async def test_run_once_isolates_failing_job(monkeypatch, caplog):
 
     monkeypatch.setattr(worker, "send_due_emails", boom)
     out = await run_once(SUN_2315, push=FakePushProvider())
-    assert out == {"emails": None, "reminders": 0}
+    assert out == {"emails": None, "reminders": 0, "live_activities": 0}
     assert any('"job": "send_due_emails"' in r.getMessage() and '"ok": false' in r.getMessage() for r in caplog.records)
 
 
@@ -344,3 +344,18 @@ async def test_main_smoke(monkeypatch):
     monkeypatch.setattr(worker, "run_once", fake_once)
     await worker.main(max_loops=2, interval=0)
     assert len(calls) == 2
+
+
+async def test_inactive_user_gets_no_reminder(session):
+    from sqlalchemy import update
+
+    from app.models import User
+
+    g, (a, b) = await house(session)
+    p = await person(session, g)
+    await sched(session, g, p)
+    await session.execute(update(User).where(User.id == b.id).values(is_active=False))
+    await session.commit()
+    push = FakePushProvider()
+    assert await run_reminders(session, push, SUN_2315) == 1
+    assert [m.to for m in push.sent] == [f"ExponentPushToken[u{a.id}]"]

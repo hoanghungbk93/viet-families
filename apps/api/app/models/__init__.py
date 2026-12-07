@@ -5,7 +5,7 @@ from app.models.enums import Role
 from app.models.expenses import Expense, ExpenseCategory
 from app.models.family import Person, Relationship
 from app.models.groups import Group, Invite, Membership
-from app.models.notify import DeviceToken, EmailOutbox, ReminderDelivery, ReminderPref
+from app.models.notify import DeviceToken, EmailOutbox, LiveActivityToken, ReminderDelivery, ReminderPref
 from app.models.schedules import Schedule, ScheduleException
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "ExpenseCategory",
     "Group",
     "Invite",
+    "LiveActivityToken",
     "Membership",
     "Person",
     "RefreshToken",

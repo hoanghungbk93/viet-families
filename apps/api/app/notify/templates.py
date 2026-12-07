@@ -15,3 +15,11 @@ def class_reminder(child: str, title: str, start_vn: time, minutes_left: int, lo
 def anniversary_reminder(name: str, days_left: int, lunar_day: int, lunar_month: int, on: date) -> tuple[str, str]:
     when = _ANNIVERSARY_WHEN[days_left]
     return f"Giỗ {name}", f"{when} · {lunar_day:02d}/{lunar_month:02d} âm lịch ({on:%d/%m/%Y})"
+
+
+def class_live_activity(child: str, title: str, start_vn: time, location: str | None) -> tuple[str, str]:
+    """(title, subtitle) của thẻ Live Activity buổi học: "Bin · Toán" / "14:00 · P.101"."""
+    subtitle = f"{start_vn:%H:%M}"
+    if location:
+        subtitle += f" · {location}"
+    return f"{child} · {title}", subtitle

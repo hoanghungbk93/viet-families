@@ -11,6 +11,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -18,6 +19,7 @@ from app.core.db import SessionLocal
 from app.core.timeutil import now_utc
 from app.notify.push import ExpoPushProvider, PushProvider
 from app.services.email import EmailSender, get_sender, send_due_emails
+from app.services.live_activity import run_live_activities
 from app.services.reminders import run_reminders
 
 INTERVAL_SECONDS = 60
@@ -40,24 +42,42 @@ async def _job(name: str, fn: Callable[[AsyncSession], Awaitable[int]]) -> int |
         return None
 
 
-async def run_once(now: datetime | None = None, push: PushProvider | None = None, sender: EmailSender | None = None) -> dict[str, int | None]:
-    """Một vòng. Trả số việc xong của từng job (None nếu job lỗi). Task 12 thêm live_activities ở đây."""
+def new_apns_client() -> httpx.AsyncClient:
+    """APNs production chỉ nhận HTTP/2."""
+    return httpx.AsyncClient(http2=True, timeout=15)
+
+
+async def run_once(
+    now: datetime | None = None,
+    push: PushProvider | None = None,
+    sender: EmailSender | None = None,
+    http: httpx.AsyncClient | None = None,
+) -> dict[str, int | None]:
+    """Một vòng. Trả số việc xong của từng job (None nếu job lỗi). `http`: client APNs dùng chung giữa các vòng."""
     now = now or now_utc()
     push = push or ExpoPushProvider()
-    return {
-        "emails": await _job("send_due_emails", lambda s: send_due_emails(s, sender or get_sender())),
-        "reminders": await _job("run_reminders", lambda s: run_reminders(s, push, now)),
-    }
+    own_http = http is None
+    http = http or new_apns_client()
+    try:
+        return {
+            "emails": await _job("send_due_emails", lambda s: send_due_emails(s, sender or get_sender())),
+            "reminders": await _job("run_reminders", lambda s: run_reminders(s, push, now)),
+            "live_activities": await _job("run_live_activities", lambda s: run_live_activities(s, http, now)),
+        }
+    finally:
+        if own_http:
+            await http.aclose()
 
 
 async def main(max_loops: int | None = None, interval: float = INTERVAL_SECONDS) -> None:
     n = 0
-    while max_loops is None or n < max_loops:
-        started = asyncio.get_running_loop().time()
-        await run_once()
-        n += 1
-        if max_loops is None or n < max_loops:
-            await asyncio.sleep(max(0.0, interval - (asyncio.get_running_loop().time() - started)))
+    async with new_apns_client() as http:
+        while max_loops is None or n < max_loops:
+            started = asyncio.get_running_loop().time()
+            await run_once(http=http)
+            n += 1
+            if max_loops is None or n < max_loops:
+                await asyncio.sleep(max(0.0, interval - (asyncio.get_running_loop().time() - started)))
 
 
 if __name__ == "__main__":

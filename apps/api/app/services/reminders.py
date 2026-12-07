@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import to_vn, vn_today
-from app.models import DeviceToken, Membership, Person, ReminderDelivery, ReminderPref, Schedule, ScheduleException
+from app.models import DeviceToken, Membership, Person, ReminderDelivery, ReminderPref, Schedule, ScheduleException, User
 from app.notify import templates
 from app.notify.push import DEVICE_NOT_REGISTERED, PushMessage, PushProvider
 from app.services.anniversaries import anniversary_of
@@ -117,38 +117,55 @@ async def _anniversary_candidates(session: AsyncSession, now: datetime, today: d
     return out
 
 
-async def _recipients(session: AsyncSession, cands: list[Candidate]) -> list[tuple[int, Candidate, list[str]]]:
-    """(user_id, candidate, expo tokens) cho mỗi người nhận có thiết bị và không tắt nhắc này.
+async def active_members_and_prefs(
+    session: AsyncSession, group_ids: set[int], kinds: tuple[str, ...]
+) -> tuple[list[tuple[int, int]], dict[tuple[int, str, int | None], bool]]:
+    """((group_id, user_id) của thành viên còn hoạt động, tuỳ chọn nhắc) cho các Nhà. Dùng chung với Live Activity.
 
-    Ưu tiên: tuỳ chọn riêng theo người (person_id) thắng tuỳ chọn chung theo loại (person_id null); chưa đặt thì bật.
+    Tài khoản bị khoá (User.is_active false) không bao giờ là người nhận.
     """
-    groups = {c.group_id for c in cands}
-    members = (await session.execute(select(Membership.group_id, Membership.user_id).where(Membership.group_id.in_(groups)))).all()
+    members = [
+        (g, u)
+        for g, u in (
+            await session.execute(
+                select(Membership.group_id, Membership.user_id)
+                .join(User, User.id == Membership.user_id)
+                .where(Membership.group_id.in_(group_ids), User.is_active.is_(True))
+            )
+        ).all()
+    ]
     users = {u for _, u in members}
-    tokens: dict[int, list[str]] = {}
-    for uid, tok in (
-        await session.execute(select(DeviceToken.user_id, DeviceToken.expo_token).where(DeviceToken.user_id.in_(users)).order_by(DeviceToken.id))
-    ).all():
-        tokens.setdefault(uid, []).append(tok)
     prefs = {
         (r.user_id, r.kind, r.person_id): r.enabled
         for r in (
-            await session.execute(
-                select(ReminderPref).where(ReminderPref.user_id.in_(users), ReminderPref.kind.in_(("class", "anniversary")))
-            )
+            await session.execute(select(ReminderPref).where(ReminderPref.user_id.in_(users), ReminderPref.kind.in_(kinds)))
         ).scalars()
     }
+    return members, prefs
+
+
+def pref_enabled(prefs: dict[tuple[int, str, int | None], bool], user_id: int, kind: str, person_id: int) -> bool:
+    """Tuỳ chọn riêng theo người (person_id) thắng tuỳ chọn chung theo loại (person_id null); chưa đặt thì bật."""
+    return prefs.get((user_id, kind, person_id), prefs.get((user_id, kind, None), True))
+
+
+async def _recipients(session: AsyncSession, cands: list[Candidate]) -> list[tuple[int, Candidate, list[str]]]:
+    """(user_id, candidate, expo tokens) cho mỗi người nhận có thiết bị và không tắt nhắc này."""
+    members, prefs = await active_members_and_prefs(session, {c.group_id for c in cands}, ("class", "anniversary"))
+    tokens: dict[int, list[str]] = {}
+    for uid, tok in (
+        await session.execute(
+            select(DeviceToken.user_id, DeviceToken.expo_token).where(DeviceToken.user_id.in_({u for _, u in members})).order_by(DeviceToken.id)
+        )
+    ).all():
+        tokens.setdefault(uid, []).append(tok)
     by_group: dict[int, list[int]] = {}
     for g, u in members:
         if u in tokens:  # không có thiết bị thì không ghi delivery: sau này đăng ký thiết bị vẫn còn nhận được
             by_group.setdefault(g, []).append(u)
-    out = []
-    for c in cands:
-        for u in by_group.get(c.group_id, []):
-            enabled = prefs.get((u, c.kind, c.person_id), prefs.get((u, c.kind, None), True))
-            if enabled:
-                out.append((u, c, tokens[u]))
-    return out
+    return [
+        (u, c, tokens[u]) for c in cands for u in by_group.get(c.group_id, []) if pref_enabled(prefs, u, c.kind, c.person_id)
+    ]
 
 
 async def run_reminders(session: AsyncSession, push: PushProvider, now: datetime) -> int:
