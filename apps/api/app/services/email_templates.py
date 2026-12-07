@@ -2,7 +2,7 @@
 
 Không đưa mã vào tiêu đề: outbox chỉ xoá `body` sau khi gửi, `subject` được giữ lại."""
 
-APP_NAME = "Gia Đình"
+APP_NAME = "Gia Đình Việt"
 OTP_MINUTES = 10
 
 

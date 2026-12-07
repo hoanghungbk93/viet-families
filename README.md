@@ -1,4 +1,4 @@
-# App Gia Đình
+# Gia Đình Việt
 
 Backend FastAPI (`apps/api`), cấu hình triển khai (`deploy/`). Thiết kế: `docs/superpowers/specs/2026-12-07-app-gia-dinh-design.md`.
 
@@ -105,4 +105,4 @@ Mong đợi: `pg_restore --list` liệt kê được các bảng. Chưa chạy: 
 - APNs bắt buộc HTTP/2 (httpx cài kèm `h2`); proxy hay mạng chặn HTTP/2 sẽ làm Live Activity không gửi được.
 - Email (mã xác minh, quên mật khẩu) đi qua hàng đợi outbox trong DB và do **worker** gửi (nhịp 5 giây, chạy song song với vòng nhắc nhở 60 giây); worker chết thì không có email. Theo dõi container `worker`.
 - Worker tự dọn: refresh token hết hạn quá 1 ngày hoặc bị thu hồi quá 30 ngày, `reminder_deliveries` quá 60 ngày, `audit_log` quá 12 tháng.
-- Trang công khai dùng tên tạm "App Gia Đình" và email hỗ trợ giữ chỗ; sửa trong `deploy/public/*.html` trước khi phát hành (spec mục 14).
+- Trang công khai dùng tên "Gia Đình Việt", liên hệ hch.bkhn@gmail.com (tác giả Hoàng Công Hùng), cùng thông tin với app Khoa Học Vui.
