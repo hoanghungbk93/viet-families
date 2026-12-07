@@ -6,7 +6,7 @@ from app.core import ratelimit
 from app.core.config import settings
 from app.core.redis import redis_client
 from app.core.security import create_access_token
-from tests.factories import client_at
+from tests.factories import client_at, login, make_user
 
 LOGIN = {"email": "a@mail.com", "password": "sai-mat-khau-1"}
 
@@ -67,7 +67,10 @@ async def test_xff_used_from_trusted_proxy(monkeypatch):
         assert (await c.post("/api/v1/auth/login", json=LOGIN, headers=b)).status_code != 429
 
 
-async def test_redis_down_auth_closed_api_open(client, monkeypatch):
+async def test_redis_down_auth_closed_api_open(client, session, monkeypatch):
+    user = await make_user(session)
+    tok = await login(client, user.email)
+
     async def boom(*a, **k):
         raise RedisConnectionError("down")
 
@@ -75,9 +78,9 @@ async def test_redis_down_auth_closed_api_open(client, monkeypatch):
     r = await client.post("/api/v1/auth/login", json=LOGIN)
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "unavailable"
-    h = {"Authorization": f"Bearer {create_access_token(1, 'user')}"}
+    h = {"Authorization": f"Bearer {tok.access_token}"}
     r = await client.get("/api/v1/me", headers=h)
-    assert r.status_code not in (503, 429)
+    assert r.status_code == 200
 
 
 async def test_health_not_limited(client, monkeypatch):

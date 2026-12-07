@@ -255,11 +255,18 @@ async def remove_member(session: AsyncSession, owner_m: Membership, user_id: int
 async def delete_account(session: AsyncSession, user: User) -> None:
     """Xoá tài khoản theo spec 6.5. Khoá user trước (cũng chặn token song song), rồi đi đúng đường khoá
     của `_scope`. Kiểm quy tắc chủ nhà TRƯỚC khi xoá user (xoá user kéo theo xoá membership)."""
-    from app.api.auth import revoke_all_refresh  # tránh import vòng ở đầu file
+    from app.api.auth import _lock_user, revoke_all_refresh  # tránh import vòng ở đầu file
 
-    await _lock_users(session, [user.id])
-    if await _group_id_of(session, user.id) is not None:
+    if await _lock_user(session, user.id) is None:  # bấm xoá hai lần: request kia đã xoá xong
+        raise AppError("invalid_token", "Token không hợp lệ", 401)
+    try:
         group, members, mine = await _scope(session, user.id)
+    except AppError as exc:
+        # Giữ khoá user thì membership chỉ có thể biến mất (chủ nhà xoá Nhà song song), không thể xuất hiện.
+        if exc.code != "no_household":
+            raise
+        group = None
+    if group is not None:
         others = [m for m in members if m.user_id != user.id]
         if not others:
             record_audit(session, None, "household.delete", "group", group.id, {"name": group.name, "reason": "last_member_deleted_account"})

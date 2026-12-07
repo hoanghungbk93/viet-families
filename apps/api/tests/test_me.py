@@ -182,10 +182,27 @@ async def test_delete_last_member_deletes_household(client, session):
     uid = user.id
     await spend(client, h, cat, "a")
     await client.post(f"{API}/households/me/invites", json={"max_uses": 2}, headers=h)
+    gid = (await client.get(f"{API}/me", headers=h)).json()["household_id"]
+    await session.execute(text("INSERT INTO people (group_id, full_name, created_at, updated_at) VALUES (:g, 'A', now(), now()), (:g, 'B', now(), now())"), {"g": gid})
+    pids = (await session.execute(text("SELECT id FROM people ORDER BY id"))).scalars().all()
+    await session.execute(
+        text("INSERT INTO relationships (group_id, kind, a_person_id, b_person_id) VALUES (:g, 'spouse', :a, :b)"),
+        {"g": gid, "a": pids[0], "b": pids[1]},
+    )
+    await session.execute(
+        text("INSERT INTO schedules (group_id, person_id, title, weekday, start_time, end_time, valid_from, created_at, updated_at) VALUES (:g, :p, 'Học', 1, '08:00', '09:00', '2026-12-01', now(), now())"),
+        {"g": gid, "p": pids[0]},
+    )
+    await session.execute(
+        text("INSERT INTO schedule_exceptions (schedule_id, date, kind) SELECT id, '2026-12-08', 'cancel' FROM schedules")
+    )
+    await session.commit()
+    for table in ("groups", "memberships", "expense_categories", "expenses", "invites", "people", "relationships", "schedules", "schedule_exceptions"):
+        assert (await session.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one() > 0, table
     r = await client.request("DELETE", f"{API}/me", json={"password": DEFAULT_PASSWORD}, headers=h)
     assert r.status_code == 204, r.text
     session.expire_all()
-    for table in ("groups", "memberships", "expense_categories", "expenses", "invites", "people", "relationships", "schedules"):
+    for table in ("groups", "memberships", "expense_categories", "expenses", "invites", "people", "relationships", "schedules", "schedule_exceptions"):
         n = (await session.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one()
         assert n == 0, table
     audits = (await session.execute(select(AuditLog.action).order_by(AuditLog.id))).scalars().all()
@@ -210,7 +227,7 @@ async def test_delete_revokes_tokens_and_devices(client, session):
     user = await make_user(session)
     t1 = await login(client, user.email)
     h = {"Authorization": f"Bearer {t1.access_token}"}
-    await session.execute(text("INSERT INTO device_tokens (user_id, token, platform) VALUES (:i, 'tok', 'ios')"), {"i": user.id})
+    await session.execute(text("INSERT INTO device_tokens (user_id, platform, expo_token, updated_at) VALUES (:i, 'ios', 'ExponentPushToken[x]', now())"), {"i": user.id})
     await session.commit()
     r = await client.request("DELETE", f"{API}/me", json={"password": DEFAULT_PASSWORD}, headers=h)
     assert r.status_code == 204
@@ -250,3 +267,34 @@ async def test_two_last_members_delete_concurrently(client, session):
     session.expire_all()
     assert (await session.execute(select(func.count()).select_from(Group))).scalar_one() == 0
     assert (await session.execute(select(func.count()).select_from(User))).scalar_one() == 0
+
+
+async def test_member_delete_survives_owner_deleting_household(client, session):
+    """Chủ nhà xoá Nhà (giữ khoá group) trong lúc thành viên xoá tài khoản: vẫn 204 và user biến mất."""
+    from app.core.db import SessionLocal
+
+    owner, h, _ = await home(client, session)
+    member, h2 = await second_member(client, session, h)
+    mid = member.id
+    async with SessionLocal() as s2:
+        await s2.execute(text("SELECT id FROM groups FOR UPDATE"))
+        await s2.execute(text("DELETE FROM groups"))  # chưa commit: membership của thành viên cũng chưa biến mất
+        task = asyncio.create_task(client.request("DELETE", f"{API}/me", json={"password": DEFAULT_PASSWORD}, headers=h2))
+        await asyncio.sleep(0.5)
+        assert not task.done()  # đang chờ khoá group
+        await s2.commit()
+    r = await task
+    assert r.status_code == 204, r.text
+    session.expire_all()
+    assert await session.get(User, mid) is None
+
+
+async def test_double_delete_one_204_one_audit(client, session):
+    user, h = await authed(client, session)
+    body = {"password": DEFAULT_PASSWORD}
+    r1, r2 = await asyncio.gather(
+        client.request("DELETE", f"{API}/me", json=body, headers=h), client.request("DELETE", f"{API}/me", json=body, headers=h)
+    )
+    assert sorted([r1.status_code, r2.status_code]) == [204, 401], (r1.text, r2.text)
+    n = (await session.execute(select(func.count()).select_from(AuditLog).where(AuditLog.action == "account_deleted"))).scalar_one()
+    assert n == 1
