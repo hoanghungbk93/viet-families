@@ -1,0 +1,66 @@
+# Backend giai đoạn 1 — việc còn lại sau review
+
+Danh sách các điểm nhỏ người soát nêu nhưng hoãn lại (ghi từ sổ theo dõi khi thực thi plan 2026-12-07-backend). Nhiều điểm đã được sửa trong đợt sửa cuối nhánh (aa98550): death year, index FK, lock_rows, ngày vượt khoảng, _household_out, xác minh email khi vào Nhà, test backup.
+
+- Task 1: minor (deferred): 404 message English "Not Found" from StarletteHTTPException handler
+- Task 1: minor (deferred): unhandled Exception handler untested under ASGITransport (may raise instead of 500)
+- Task 1: minor (deferred): JSON log formatter drops `extra` fields
+- Task 1: minor (deferred): logging JSON only when env=prod
+- Task 1: minor (deferred): DROP SCHEMA guard checks only `_test` suffix, not host; no automated test for the guard
+- Task 2: minor (deferred): no test for wrong-secret / alg=none tokens; decode doesn't require `role`
+- Task 2: minor (deferred): users.role no CHECK constraint; refresh_tokens.replaced_by_id no index
+- Task 2: minor (deferred): test_security.py:56 `assert hash_password` asserts nothing; lock_rows ordering untested
+- Task 3: minor (deferred): otp global 100/h lock GET-then-INCR not atomic
+- Task 3: minor (deferred): core/otp.py imports SessionLocal + services.email (layering inversion)
+- Task 3: minor (deferred): concurrent /password/forgot queues two mails, only last code valid
+- Task 3: minor (deferred): deliver=True path slower for real accounts (timing; register 409 already reveals)
+- Task 3: minor (deferred): nothing schedules send_due_emails until worker (Task 11) — verify Task 11 wires it
+- Task 3: minor (deferred): reserved login attempt not released on non-password failures (503/bcrypt exception)
+- Task 3: minor (deferred): register catches only AppError; DB error writing outbox → 500 after user commit
+- Task 4: minor (deferred): retry_after Redis-error fallback hard-coded 60s, wrong for 900s keys
+- Task 4: minor (deferred): clients without request.client share "unknown" bucket
+- Task 4: minor (deferred): test_redis_down api-open asserts on a 404 route only — Task 10 could retarget to /me
+- Task 5: minor (deferred): current_membership/_group_id_of ignore groups.kind — clan memberships (phase 2) would 500/false already_in_household
+- Task 5: minor (deferred): _household_out can 500 (AttributeError/StopIteration) if group deleted / caller removed concurrently → map to 404
+- Task 5: minor (deferred): no CHECK constraints (used_count<=max_uses, max_uses>=1, role, kind); duplicate ix_memberships_group_id; no index on groups.created_by / invites.created_by
+- Task 5: minor (deferred): Task 10 delete_account must go through _scope with same lock order (memberships.user_id CASCADE could orphan owner)
+- Task 5: minor (deferred): test polish — dead `ids` dict test_invites.py:48,62; no /join 503 test; transfer/remove audit rows not asserted
+- Task 5: minor (deferred): _lock_users duplicates lock_rows except populate_existing
+- Task 6: minor (deferred): test_lunar.py:63 month_length(4,2020,True) in (29,30) near-vacuous
+- Task 6: minor (deferred): committed regression net 1968-2053 is only 75 pairs; consider every month-start transcribed (helps TS port)
+- Task 6: minor (deferred): anniversary_date accepts death_day>30 (clamps) — API layer (Task 7) validates 1..30
+- Task 6: minor (deferred): pair-selection script not committed (seed 6), not reproducible
+- Task 7: minor (deferred): validate_death — solar date + lunar day/month without year doesn't store derived year (skip rule & month_length check miss) — cheap fix, should do before merge
+- Task 7: minor (deferred): create_relationship maps any IntegrityError to 404 (narrow to FK violation)
+- Task 7: minor (deferred): patch_person rewrites all death fields on every PATCH (noisy audit)
+- Task 7: minor (deferred): leap flag with year but no day/month accepted unchecked; no test unknown-year+leap / year=2100
+- Task 8: minor (deferred): people DELETE maps any IntegrityError to person_has_schedules — check constraint name (expenses don't FK people, OK now)
+- Task 8: minor (deferred): PATCH weekday/range leaves stale exceptions (ignored by expansion, shown in ScheduleOut) — untested
+- Task 8: minor (deferred): list_schedules unpaginated
+- Task 9: minor (deferred): ExpenseOut lacks deleted_at — replay of soft-deleted row looks live
+- Task 9: minor (deferred): FK race branches (category_in_use IntegrityError, _raise_if_fk) untested
+- Task 9: minor (deferred): spent_on unbounded vs month filter 1900-2200 — out-of-range rows never in any summary
+- Task 9: minor (deferred): no index on expenses.created_by (SET NULL scan on account delete)
+- Task 9: minor (deferred): created_at/updated_at from two utcnow() calls — new rows look edited
+- Task 9: minor (deferred): request_hash varchar(64) vs brief char(64); omitted vs explicit payer hash differently; test_expenses.py:123 `in (..., )` → ==
+- Task 10: minor (deferred): no guess limit on /me/password and DELETE /me password (only 120/min user limit)
+- Task 10: minor (deferred): PATCH /me StaleDataError 500 if deleted concurrently
+- Task 10: minor (deferred): layering — service imports api.auth revoke_all_refresh lazily; me.py imports private auth helpers → move token helpers to a service module
+- Task 10: minor (deferred): delete-vs-transfer race test accepts impossible statuses
+- Task 10: minor (deferred): held-group-lock test relies on 0.5s sleep timing (could stop exercising race on slow CI) — poll pg_locks
+- Task 11: minor (deferred): lesson moved after its reminder isn't re-reminded (milestone lacks start time)
+- Task 11: minor (deferred): at-most-once — transient Expo failure loses that reminder; document in ops notes (README Task 15)
+- Task 11: minor (deferred): DeviceNotRegistered only from send tickets, not receipts
+- Task 11: minor (deferred): templates.anniversary_reminder param `on` vs brief `date`; test_reminders.py:208 docstring date wrong; GET /reminder-prefs shows prefs of former households
+- Task 12: minor (deferred): token moving users resets sent → second card on shared device; test gaps 22:00 bound, other-household start token
+- Task 12: minor (deferred): start tokens uncapped per user; end rows failing persistently retried forever (no age cutoff)
+- Task 13: minor (deferred): admin route test only sees schema-visible routes; no-deadlock test asserts loosely
+- Task 13: minor (deferred): every account deletion locks all active admin rows (throughput only)
+- Task 13: minor (deferred): no test for CLI IntegrityError path / promote-existing audit row
+- Task 14: minor (deferred): sweep relies on FastAPI internal effective_candidates(); exception_id ownership clause not exercised cross-household; snapshot omits audit_log
+- Task 15: minor (deferred): env_file passes all deploy secrets into app containers; Caddy no CSP/X-Frame-Options for public pages; /privacy/ trailing slash falls to SPA; worker APNS mount lacks :? message
+- Task 15: minor (deferred): test_backup_reads_env_file_safely environment-fragile (would run real backup on a machine with age+rclone) — pass BACKUP_DIR tmp + PG_DUMP_CMD=false
+- Task 15: minor (deferred): versioned remotes (B2) keep hidden versions after rclone delete — README line about bucket lifecycle
+- Final: parked — privacy.html:33 says IP kept ~15 min but per-IP OTP counter lives 1 h — Ruling: real, text-only, fix before publishing page (no second fix wave) — cost if wrong: page understates IP retention
+- Final: parked — purge deletes rotated tokens ~1 day after expiry so very late reuse returns plain 401 instead of family revoke — Ruling: acceptable phase 1 — cost: theft detection weaker for users absent >30 days
+- Final: parked — no per-email daily cap on wrong reset-code guesses after per-IP ruling (~0.14%/day distributed) — Ruling: add ~20/day/email cap later — cost: small brute-force exposure
