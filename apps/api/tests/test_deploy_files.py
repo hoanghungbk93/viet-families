@@ -79,3 +79,13 @@ def test_privacy_names_processors_and_ip() -> None:
     for needle in ("Expo", "APNs", "SMTP", "Địa chỉ IP", "Không bán dữ liệu"):
         assert needle in privacy
     assert "chia sẻ dữ liệu cho bên khác" not in privacy
+
+
+def test_uv_version_matches_between_dockerfile_and_ci() -> None:
+    import re
+
+    root = DEPLOY.parent
+    docker = re.search(r"astral-sh/uv:(\S+) ", (root / "apps/api/Dockerfile").read_text())
+    ci = re.search(r'version: "([^"]+)"', (root / ".github/workflows/api.yml").read_text())
+    assert docker and ci
+    assert docker.group(1) == ci.group(1) == "0.13.13"
